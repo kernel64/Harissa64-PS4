@@ -364,13 +364,25 @@ void h64_save_init(H64SaveMem *s, int type, int pak)
     s->flashStatus = 0x1111800100000000ull | FLASH_ID;
 }
 
+struct HackName { u32 crc1, crc2; const char *name; };
+static const HackName s_hackNames[] = {
+    { 0x7965FCBAu, 0x8D4A1392u, "Tomorrow Never Dies 64" },
+    { 0x59FD78FCu, 0xB9CDBB9Bu, "B3313 0.7" },
+    { 0x120AFE2Cu, 0x3820BDF4u, "B3313 0.8" },
+    { 0xD143BED0u, 0xA13186ABu, "B3313 1.0" },
+    { 0xFB1B6C1Eu, 0x68BE7000u, "B3313 1.0.2" },
+};
+
 void h64_save_folder_name(const H64Rom *rom, char *out, int outSize)
 {
     int n = 0, i, space = 0;
-    for (i = 0; rom->name[i] && n < 36 && n < outSize - 1; i++)
+    const char *name = rom->name;
+    for (i = 0; i < (int)(sizeof(s_hackNames) / sizeof(s_hackNames[0])); i++)
+        if (rom->crc1 == s_hackNames[i].crc1 && rom->crc2 == s_hackNames[i].crc2) name = s_hackNames[i].name;
+    for (i = 0; name[i] && n < 36 && n < outSize - 1; i++)
     {
-        char c = rom->name[i];
-        int ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_';
+        char c = name[i];
+        int ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || (c == '.' && name != rom->name);
         if (!ok) { space = n > 0; continue; }
         if (space && n < outSize - 2) out[n++] = ' ';
         space = 0;

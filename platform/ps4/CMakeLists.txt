@@ -71,7 +71,7 @@ target_compile_options(prdp PRIVATE -w)
 # ---- shaders: GLSL compiled to SPIR-V headers (ACO compiles them on the console) ----
 find_program(GLSLANG glslangValidator REQUIRED)
 set(SHADER_HEADERS)
-foreach(sh blit.vert blit.frag post.frag ui.vert ui.frag)
+foreach(sh blit.vert blit.frag post.frag ambient.frag ui.vert ui.frag)
     string(REPLACE "." "_" var ${sh})
     set(out ${CMAKE_CURRENT_BINARY_DIR}/shaders/${var}.h)
     add_custom_command(OUTPUT ${out}
@@ -84,8 +84,8 @@ add_custom_target(h64shaders DEPENDS ${SHADER_HEADERS})
 
 # ---- the app ----
 # The Harissa64 front end, ported from the Xbox 360 version (fe/, same file names).
-set(FE fe/xb_compat.cpp fe/xb_ui.cpp fe/xb_lang.cpp fe/xb_config.cpp fe/xb_drives.cpp fe/xb_art.cpp fe/xb_menu.cpp fe/xb_net.cpp fe/xb_ra.cpp)
-add_executable(harissa64 main.cpp ps4_log.cpp ps4_gpu.cpp ps4_video.cpp ps4_input.cpp ps4_audio.cpp ps4_softtest.cpp ${FE} ${PS4_RUNTIME_SOURCES})
+set(FE fe/xb_compat.cpp fe/xb_ui.cpp fe/xb_lang.cpp fe/xb_config.cpp fe/xb_drives.cpp fe/xb_art.cpp fe/xb_menu.cpp fe/xb_net.cpp fe/xb_ra.cpp fe/xb_update.cpp)
+add_executable(harissa64 main.cpp ps4_log.cpp ps4_gpu.cpp ps4_video.cpp ps4_ws.cpp ps4_input.cpp ps4_audio.cpp ps4_softtest.cpp ${FE} ${PS4_RUNTIME_SOURCES})
 add_dependencies(harissa64 h64shaders)
 target_include_directories(harissa64 PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 target_compile_options(harissa64 PRIVATE -Wall -Wno-format)

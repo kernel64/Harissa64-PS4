@@ -52,7 +52,7 @@ struct H64Rsp
 {
     u32 r[32];
     u32 pc, nextPc;
-    u16 vr[32][8];
+    H64_ALIGN(16) u16 vr[32][8];
     u16 acch[8], accm[8], accl[8];
     u16 vcoh[8], vcol[8], vcch[8], vccl[8], vce[8];
     s16 divin, divout;
@@ -87,6 +87,16 @@ struct H64Rsp
     int gfxMeasure;
     u64 gfxClocks0;
     u32 gfxVerts, gfxTris, gfxCommands;
+    u32 loopPc, loopRejectPc;
+    int loopValid, loopImpure;
+    u32 loopR[32];
+    H64RspStage loopStage[3];
+    int loopSingleIssue;
+    u32 loopDelayTarget;
+    u64 loopClocks, loopInsns, loopStalls, loopDual;
+    u64 loopSkipped;
+    u64 syncs;
+    int imemDirty;
 };
 
 struct H64RspDecode
@@ -101,12 +111,29 @@ void h64_rsp_sync(H64System *sys);
 void h64_rsp_slice_event(H64System *sys);
 void h64_rsp_step(H64System *sys);
 u32 h64_rsp_issue(H64System *sys);
+int h64_rsp_interp_group(H64System *sys);
+
+#define H64_RSPOP_LOAD   0x01u
+#define H64_RSPOP_STORE  0x02u
+#define H64_RSPOP_BRANCH 0x04u
+#define H64_RSPOP_VECTOR 0x08u
+#define H64_RSPOP_PURE   0x40u
+struct H64RspSim
+{
+    H64RspStage stage[3];
+    int singleIssue, delaySlot;
+    u32 delayTarget;
+};
+void h64_rsp_decode_op(u32 word, H64RspOp *op);
+void h64_rsp_exec_op(H64System *sys, u32 op, u32 pc);
+u32 h64_rsp_sim_group(H64RspSim *s, u32 w0, u32 w1, int taken, u32 target, u32 *issued, u32 *stalls, u32 *dual);
 
 u32 h64_sp_read(H64System *sys, u32 reg);
 void h64_sp_write(H64System *sys, u32 reg, u32 value);
 u32 h64_sp_pc_read(H64System *sys);
 void h64_sp_pc_write(H64System *sys, u32 value);
 void h64_sp_dma_event(H64System *sys);
+void h64_rsp_jit_advance(H64System *sys);
 
 void h64_rsp_vu_init_tables(H64Rsp *rsp);
 void h64_rsp_cop2(H64System *sys, u32 op);

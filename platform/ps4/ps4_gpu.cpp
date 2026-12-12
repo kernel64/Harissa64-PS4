@@ -25,6 +25,7 @@
 #include "shaders/blit_vert.h"
 #include "shaders/blit_frag.h"
 #include "shaders/post_frag.h"
+#include "shaders/ambient_frag.h"
 
 extern "C" VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vk_icdGetInstanceProcAddr(VkInstance instance, const char *name);
 
@@ -42,6 +43,7 @@ struct Gpu
     VkDeviceMemory tvMemory[2] = {};
     Vulkan::Program *blit = nullptr;
     Vulkan::Program *post = nullptr;
+    Vulkan::Program *ambient = nullptr;
     int vsync = 1;
     double flipWaitMs = 0;
     uint64_t flipNum = 0, flipTime = 0;
@@ -147,6 +149,19 @@ Vulkan::Program *make_post(Vulkan::Device &dev)
     return vs && fs ? dev.request_program(vs, fs) : nullptr;
 }
 
+Vulkan::Program *make_ambient(Vulkan::Device &dev)
+{
+    Vulkan::ResourceLayout vl = {}, fl = {};
+    vl.push_constant_size = 32;
+    fl.push_constant_size = 48;
+    fl.sets[0].sampled_image_mask = 1;
+    fl.sets[0].fp_mask = 1;
+    fl.output_mask = 1;
+    Vulkan::Shader *vs = dev.request_shader(blit_vert, sizeof(blit_vert), &vl);
+    Vulkan::Shader *fs = dev.request_shader(ambient_frag, sizeof(ambient_frag), &fl);
+    return vs && fs ? dev.request_program(vs, fs) : nullptr;
+}
+
 void wait_flip(Gpu &g, int i)
 {
     double t0 = g.flipPending[i] ? ps4_now_ms() : 0;
@@ -208,6 +223,7 @@ int ps4_gpu_init(void)
     g.target = g.device.create_image(rt);
     g.blit = make_blit(g.device);
     g.post = make_post(g.device);
+    g.ambient = make_ambient(g.device);
     if (!g.target || !g.blit || !g.post) { ps4_log("[gpu] render target or blit program failed"); return -1; }
     return make_tv_images(g) ? 0 : -1;
 }
@@ -312,6 +328,26 @@ void ps4_gpu_picture_fx(const Vulkan::ImageView &view, const Vulkan::ImageView &
         {1.0f / tw, 1.0f / th, tw, th},
         {fx->n64Width, fx->n64Lines, fx->power, fx->prevMix},
         {fx->smooth, fx->sharpen, fx->blur, fx->screen}};
+    cmd.push_constants(&push, 0, sizeof(push));
+    cmd.draw(4);
+}
+
+void ps4_gpu_picture_side(const Vulkan::ImageView &view, float x, float y, float w, float h, float u0, float u1, float gain)
+{
+    Gpu &g = *s_gpu;
+    if (!g.inFrame || !g.ambient || w <= 0.0f) return;
+    Vulkan::CommandBuffer &cmd = *g.cmd;
+    cmd.set_program(g.ambient);
+    cmd.set_opaque_state();
+    cmd.set_depth_test(false, false);
+    cmd.set_cull_mode(VK_CULL_MODE_NONE);
+    cmd.set_primitive_topology(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP);
+    cmd.set_texture(0, 0, view, Vulkan::StockSampler::LinearClamp);
+    struct { float rect[4], uv[4], prm[4]; } push = {
+        {x * 2.0f / PS4_TV_W - 1.0f, y * 2.0f / PS4_TV_H - 1.0f, (x + w) * 2.0f / PS4_TV_W - 1.0f,
+         (y + h) * 2.0f / PS4_TV_H - 1.0f},
+        {u0, 0.0f, u1, 1.0f},
+        {(u1 > u0 ? u1 - u0 : u0 - u1) / 6.0f, 1.0f / 60.0f, gain, 0.0f}};
     cmd.push_constants(&push, 0, sizeof(push));
     cmd.draw(4);
 }

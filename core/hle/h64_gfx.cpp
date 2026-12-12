@@ -72,7 +72,10 @@ struct GfxUcode
     int cullOne;
     int combineH;
     int beta;
+    int f3x;
 };
+
+enum { F3DX_NONE = 0, F3DX_A_LATE, F3DX_AGLAB2 };
 
 struct GfxVtx
 {
@@ -165,10 +168,15 @@ struct H64Gfx
     float lightDir[10][3];
     int numLights;
     float lookat[2][3];
+    u8 f3xLt[0x100];
+    u8 f3xFx[0x20];
+    float f3xAlCol[3];
     u32 dmaIo;
     u32 amOrg, amScale0, amScale1;
     float vscale[4], vtrans[4];
     u32 vpGen;
+    u32 vpSent;
+    int projWide, projWideSent;
     u64 pTri, pNtri, pVtx, pNvtx, pNlight;
     float clipRatio;
     float texScaleS, texScaleT;
@@ -248,6 +256,8 @@ struct H64GfxOut
     u8 *snapshot;
     std::vector<u32> cpuRanges;
     std::vector<u32> cimgFresh;
+    std::vector<u32> merged;
+    std::vector<u32> pre;
 };
 
 static u32 seg_to_phys(H64Gfx *g, u32 a)
@@ -466,6 +476,18 @@ static void note_rdp(H64Gfx *g, u32 w0, u32 w1)
     }
 }
 
+static void out_bg(H64Gfx *g, const H64RenderBg *bg)
+{
+    u32 index = g->words.size(), n = bg ? (u32)(sizeof(*bg) / 8) : 0;
+    u64 *d = n ? g->words.add(n) : 0;
+    GfxOp *op = g->ops.add(1);
+    if ((n && !d) || !op) { g->abort = 1; return; }
+    if (n) memcpy(d, bg, sizeof(*bg));
+    op->kind = 2;
+    op->index = index;
+    op->count = n;
+}
+
 static void out_rdp1(H64Gfx *g, u32 w0, u32 w1)
 {
     note_rdp(g, w0, w1);
@@ -485,12 +507,49 @@ static inline void copy_rv(H64RenderVertex *o, const H64RenderVertex *i)
     o->s = i->s; o->t = i->t;
 }
 
+static void out_viewport(H64Gfx *g)
+{
+    u32 index = g->words.size(), b0, b1;
+    float half = g->vscale[0] < 0 ? -g->vscale[0] : g->vscale[0];
+    float x0 = g->vtrans[0] - half, x1 = g->vtrans[0] + half;
+    u64 *d = g->words.add(1);
+    if (g->projWide && half > 0) { float t = x0; x0 = x1; x1 = t; }
+    GfxOp *op = g->ops.add(1);
+    if (!d || !op) { g->abort = 1; return; }
+    memcpy(&b0, &x0, 4);
+    memcpy(&b1, &x1, 4);
+    *d = ((u64)b0 << 32) | b1;
+    op->kind = 3;
+    op->index = index;
+    op->count = 1;
+    g->vpSent = g->vpGen;
+    g->projWideSent = g->projWide;
+}
+
+static void ws_classify(H64Gfx *g)
+{
+    const float (*p)[4] = g->proj;
+    float c0 = p[0][0] * p[0][0] + p[1][0] * p[1][0] + p[2][0] * p[2][0];
+    float c1 = p[0][1] * p[0][1] + p[1][1] * p[1][1] + p[2][1] * p[2][1];
+    float c3 = p[0][3] * p[0][3] + p[1][3] * p[1][3] + p[2][3] * p[2][3];
+    float vx = g->vscale[0] < 0 ? -g->vscale[0] : g->vscale[0], vy = g->vscale[1] < 0 ? -g->vscale[1] : g->vscale[1];
+    float k2;
+    g->projWide = 0;
+    if (c3 < 1e-6f || c0 < 1e-12f || vx < 1.0f || vy < 1.0f) return;
+    k2 = c1 / c0 * (vy * vy) / (vx * vx);
+    g->projWide = k2 > 1.27f * 1.27f && k2 < 1.42f * 1.42f;
+}
+
 static GfxTri *new_tri(H64Gfx *g, u32 flags)
 {
     static GfxTri s_dummy;
-    u32 n = g->tris.size();
-    GfxTri *t = g->tris.add(1);
-    GfxOp *op = g->ops.add(1);
+    u32 n;
+    GfxTri *t;
+    GfxOp *op;
+    if ((g->vpSent != g->vpGen || g->projWideSent != g->projWide) && g->sys->options.gfxKeepOffscreen) out_viewport(g);
+    n = g->tris.size();
+    t = g->tris.add(1);
+    op = g->ops.add(1);
     if (!t || !op) { g->abort = 1; return &s_dummy; }
     g->fbCandOther++;
     t->flags = flags;
@@ -526,12 +585,13 @@ static void detect_ucode(H64Gfx *g, GfxUcode *u)
     u->cullOne = 0;
     u->combineH = 0;
     u->beta = 0;
+    u->f3x = F3DX_NONE;
     u->rare = RARE_NONE;
     {
         static const struct { u32 crc; int type, rare, noNear; const char *name; } known[] = {
             { 0xD17906E2u, UC_F3D, RARE_NONE, 2, "F3DBETA (Wave Race 64 (U))" },
             { 0x94C4C833u, UC_F3D, RARE_NONE, 2, "F3DBETA (Shadows of the Empire)" },
-            { 0x302BCA09u, UC_F3D, RARE_GOLDEN, 0, "GoldenEye" },
+            { 0x302BCA09u, UC_F3D, RARE_GOLDEN, 1, "GoldenEye" },
             { 0x1C4F7869u, UC_F3D, RARE_PD, 0, "Perfect Dark" },
             { 0x6E6FC893u, UC_F3D, RARE_DKR, 0, "Diddy Kong Racing" },
             { 0x8D91244Fu, UC_F3D, RARE_DKR, 0, "Diddy Kong Racing" },
@@ -561,6 +621,15 @@ static void detect_ucode(H64Gfx *g, GfxUcode *u)
             H64_INFO("[gfx] microcode at %06X: Boss Game Studios' ZSort", u->start);
             return;
         }
+        if (crc == 0x8833A34Cu || crc == 0xF7A118A1u)
+        {
+            u->type = UC_F3DEX2;
+            u->noNear = 1;
+            u->f3x = crc == 0x8833A34Cu ? F3DX_A_LATE : F3DX_AGLAB2;
+            H64_INFO("[gfx] microcode at %06X: CRC %08X, F3DEX3 (%s)", u->start, crc,
+                     u->f3x == F3DX_A_LATE ? "BrZ_LVP_NOC, late 2024" : "aglab2's LVP_BrZ_NOC_B");
+            return;
+        }
         for (k = 0; k < sizeof(known) / sizeof(known[0]); k++)
             if (known[k].crc == crc)
             {
@@ -575,6 +644,14 @@ static void detect_ucode(H64Gfx *g, GfxUcode *u)
     if (n > 2048) n = 2048;
     for (i = 0; i < n; i++) data[i] = (char)rd8(g, u->dstart + i);
     data[n] = 0;
+    if (n > 0x140 && !strncmp(data + 0x138, "F3DEX3", 6))
+    {
+        char name[72];
+        for (i = 0; i < 71 && data[0x138 + i] > 0x0A; i++) name[i] = data[0x138 + i];
+        name[i] = 0;
+        H64_INFO("[gfx] microcode \"%s\" at %06X: CRC %08X, F3DEX3 build not known (LLE)", name, u->start, u->crc);
+        return;
+    }
     for (i = 0; i + 3 < n; i++)
     {
         char str[256];
@@ -654,7 +731,7 @@ static void detect_ucode(H64Gfx *g, GfxUcode *u)
             {
                 u->type = o->type; u->zex = o->zex; u->noNear = o->noNear; u->rare = o->rare;
                 u->cull40 = o->cull40; u->flx = o->flx; u->s2v103 = o->s2v103; u->am = o->am; u->line = o->line;
-                u->combineH = o->combineH; u->beta = o->beta;
+                u->combineH = o->combineH; u->beta = o->beta; u->f3x = o->f3x;
                 u->omInit = o->omInit; u->cullOne = o->cullOne;
                 H64_INFO("[gfx] microcode at %06X (data %06X): same code as the one at %06X", u->start, u->dstart, o->start);
                 return;
@@ -713,6 +790,7 @@ static void update_combined(H64Gfx *g)
     {
         mat_mul(g->combined, g->mv[g->mvi], g->proj);
         g->combinedValid = 1;
+        if (g->sys->options.gfxKeepOffscreen) ws_classify(g);
     }
 }
 
@@ -726,6 +804,23 @@ static void to_model_dir(const float m[4][4], const float d[3], float out[3])
     out[0] = x;
     out[1] = y;
     out[2] = z;
+}
+
+static void f3x_model_dir(const float m[4][4], const float d[3], float out[3])
+{
+    double v[3], sum = 0;
+    int i;
+    for (i = 0; i < 3; i++)
+    {
+        double x = (m[i][0] * d[0] + m[i][1] * d[1] + m[i][2] * d[2]) * 256.0;
+        if (x > 32767.0) x = 32767.0;
+        if (x < -32768.0) x = -32768.0;
+        v[i] = x;
+        sum += x * x;
+    }
+    if (sum > 2147483647.0) sum = 2147483647.0;
+    sum = sum > 0 ? 1.0 / sqrt(sum) : 0;
+    for (i = 0; i < 3; i++) out[i] = (float)(v[i] * sum);
 }
 
 enum { VF_STD = 0, VF_PD, VF_DKR, VF_CBFD };
@@ -902,6 +997,117 @@ static void load_vertices_fmt(H64Gfx *g, u32 phys, u32 n, u32 v0, int fmt)
     g->pNvtx += n;
 }
 
+static void load_vertices_plain(H64Gfx *g, const float m[4][4], float ldir[][3], u32 phys, u32 n, u32 v0, u32 gm)
+{
+    float lx[8], ly[8], lz[8], lr[8], lg[8], lb[8], ar = 0, ag = 0, ab = 0;
+    const int lit = (gm & GM_LIGHTING) != 0;
+    int nl = 0, l;
+    if (lit)
+    {
+        int nLights = g->numLights;
+        for (l = 0; l < nLights && l < 8; l++)
+        {
+            lx[l] = ldir[l][0];
+            ly[l] = ldir[l][1];
+            lz[l] = ldir[l][2];
+            lr[l] = g->lightCol[l][0];
+            lg[l] = g->lightCol[l][1];
+            lb[l] = g->lightCol[l][2];
+        }
+        nl = l;
+        ar = g->lightCol[nLights][0];
+        ag = g->lightCol[nLights][1];
+        ab = g->lightCol[nLights][2];
+    }
+    const u8 *p = g->sys->rdram + phys;
+    enum { PX = H64_RDRAM_XOR ? 3 : 0 };
+    GfxVtx *v = &g->vtx[v0], *end = v + n;
+    const float texS = g->texScaleS, texT = g->texScaleT, fogMul = g->fogMul, fogOff = g->fogOff, cr = g->clipRatio;
+    const float vs0 = g->vscale[0], vs1 = g->vscale[1], vs2 = g->vscale[2], vt0 = g->vtrans[0], vt1 = g->vtrans[1], vt2 = g->vtrans[2];
+    const float xc = g->sys->options.gfxKeepOffscreen && !g->sys->options.gfxWsNative && !g->projWide ? 0.75f : 1.0f;
+    const float m00 = m[0][0], m01 = m[0][1], m02 = m[0][2], m03 = m[0][3], m10 = m[1][0], m11 = m[1][1], m12 = m[1][2], m13 = m[1][3];
+    const float m20 = m[2][0], m21 = m[2][1], m22 = m[2][2], m23 = m[2][3], m30 = m[3][0], m31 = m[3][1], m32 = m[3][2], m33 = m[3][3];
+    const int fog = (gm & GM_FOG) != 0, noNear = g->uc->noNear, f3x = g->uc->f3x;
+    const u32 vpGen = g->vpGen;
+    for (; v < end; v++, p += 16)
+    {
+        float px = s_s8f[p[0 ^ PX]] * 256.0f + s_u8f[p[1 ^ PX]], py = s_s8f[p[2 ^ PX]] * 256.0f + s_u8f[p[3 ^ PX]];
+        float pz = s_s8f[p[4 ^ PX]] * 256.0f + s_u8f[p[5 ^ PX]];
+        float s = s_s8f[p[8 ^ PX]] * 256.0f + s_u8f[p[9 ^ PX]], t = s_s8f[p[10 ^ PX]] * 256.0f + s_u8f[p[11 ^ PX]];
+        float r, gg, b, al = s_u8f[p[15 ^ PX]], nx = 0, ny = 0, nz = 0;
+        float x, y, z, w, xw, spx = 0, spy = 0, spz = 0, siw = 0;
+        u32 clip = 0, proj = 0;
+        if (lit)
+        {
+            nx = s_s8n[p[12 ^ PX]];
+            ny = s_s8n[p[13 ^ PX]];
+            nz = s_s8n[p[14 ^ PX]];
+            r = ar;
+            gg = ag;
+            b = ab;
+            for (l = 0; l < nl; l++)
+            {
+                float d = nx * lx[l] + ny * ly[l] + nz * lz[l];
+                d = fsel(d, d, 0.0f);
+                r += lr[l] * d;
+                gg += lg[l] * d;
+                b += lb[l] * d;
+            }
+            r = r > 255.0f ? 255.0f : r;
+            gg = gg > 255.0f ? 255.0f : gg;
+            b = b > 255.0f ? 255.0f : b;
+        }
+        else
+        {
+            r = s_u8f[p[12 ^ PX]];
+            gg = s_u8f[p[13 ^ PX]];
+            b = s_u8f[p[14 ^ PX]];
+        }
+        x = px * m00 + py * m10 + pz * m20 + m30;
+        y = px * m01 + py * m11 + pz * m21 + m31;
+        z = px * m02 + py * m12 + pz * m22 + m32;
+        w = px * m03 + py * m13 + pz * m23 + m33;
+        if (fog && w > 0)
+        {
+            float f = z / w * fogMul + fogOff;
+            al = f < 0 ? 0.0f : f > 255.0f ? 255.0f : f;
+        }
+        xw = x * xc;
+        if (xw > w) clip |= CL_POSX;
+        if (xw < -w) clip |= CL_NEGX;
+        if (y > w) clip |= CL_POSY;
+        if (y < -w) clip |= CL_NEGY;
+        if (w < 0.01f) clip |= CL_W;
+        if (x > cr * w || x < -cr * w || y > cr * w || y < -cr * w) clip |= CL_GUARD;
+        if (w >= 0.0001f && (noNear || z >= -w))
+        {
+            float iw = 1.0f / w;
+            spx = vt0 + vs0 * x * iw;
+            spy = vt1 - vs1 * y * iw;
+            spz = (vt2 + vs2 * z * iw) * 32.0f;
+            if (f3x && spz < 0) spz = 0;
+            siw = iw;
+            proj = 1;
+            if (spx >= -1000.0f && spx <= 2000.0f && spy >= -1000.0f && spy <= 2000.0f) proj = 2;
+        }
+        v->x = x; v->y = y; v->z = z; v->w = w;
+        v->r = r; v->g = gg; v->b = b; v->a = al;
+        v->s = s * texS;
+        v->t = t * texT;
+        v->nx = nx; v->ny = ny; v->nz = nz;
+        v->clip = clip;
+        v->xyOverride = v->zOverride = v->stOverride = 0;
+        v->projGen = proj == 2 ? vpGen : 0;
+        if (proj)
+        {
+            v->px = spx;
+            v->py = spy;
+            v->pz = spz;
+            v->iw = siw;
+        }
+    }
+}
+
 static void load_vertices_body(H64Gfx *g, u32 phys, u32 n, u32 v0, int fmt)
 {
     u32 i, stride = fmt == VF_PD ? 12 : fmt == VF_DKR ? 10 : 16;
@@ -909,7 +1115,9 @@ static void load_vertices_body(H64Gfx *g, u32 phys, u32 n, u32 v0, int fmt)
     float ldir[10][3], look[2][3], lc[10][3], m[4][4];
     float texS = g->texScaleS, texT = g->texScaleT, fogMul = g->fogMul, fogOff = g->fogOff, cr = g->clipRatio;
     int l, lighting = (gm & GM_LIGHTING) && fmt != VF_DKR, cbfd = (gm & GM_LIGHTING) && fmt == VF_CBFD;
-    int billboard = fmt == VF_DKR && g->billboard, nLights = g->numLights, noNear = g->uc->noNear;
+    int billboard = fmt == VF_DKR && g->billboard, nLights = g->numLights, noNear = g->uc->noNear, f3x = g->uc->f3x;
+    float alA1 = 0, alA2 = 0, alR = 0, alG = 0, alB = 0;
+    int alight = f3x == F3DX_AGLAB2 && g->f3xFx[0x0E] != 0;
     float vs0 = g->vscale[0], vs1 = g->vscale[1], vs2 = g->vscale[2], vt0 = g->vtrans[0], vt1 = g->vtrans[1], vt2 = g->vtrans[2];
     u32 vpGen = g->vpGen;
 #if defined(_XBOX)
@@ -920,7 +1128,18 @@ static void load_vertices_body(H64Gfx *g, u32 phys, u32 n, u32 v0, int fmt)
     if (v0 + n > GFX_VTX_MAX) n = GFX_VTX_MAX - v0;
     update_combined(g);
     memcpy(m, g->combined, sizeof(m));
-    if (gm & GM_LIGHTING)
+    if (alight)
+    {
+        u32 a2 = (u32)g->f3xFx[0x0E] << 8 | g->f3xFx[0x0F], a1 = (u32)g->f3xFx[0x0C] << 8 | g->f3xFx[0x0D];
+        alA1 = (float)a1 / 65536.0f;
+        alA2 = (float)a2 / 65536.0f;
+        alR = g->f3xAlCol[0] * alA2;
+        alG = g->f3xAlCol[1] * alA2;
+        alB = g->f3xAlCol[2] * alA2;
+    }
+    if ((gm & GM_LIGHTING) && f3x)
+        for (l = 0; l < nLights && l < 8; l++) f3x_model_dir(g->mv[g->mvi], g->lightDir[l], ldir[l]);
+    else if (gm & GM_LIGHTING)
         for (l = 0; l < nLights && l < 8; l++) to_model_dir(g->mv[g->mvi], g->lightDir[l], ldir[l]);
     if (cbfd)
         for (l = 0; l < 10; l++)
@@ -932,7 +1151,18 @@ static void load_vertices_body(H64Gfx *g, u32 phys, u32 n, u32 v0, int fmt)
 #if defined(_XBOX)
     if (cbfd) cbfd_prepare(g, ldir, lc, &cvec);
 #endif
-    if (gm & GM_TEXGEN)
+    if (fmt == VF_STD && !((gm & GM_LIGHTING) && (gm & GM_TEXGEN)) && !g->uc->am && !alight && !(phys & (H64_RDRAM_XOR ? 3 : 1)) &&
+        (phys & 0x7FFFFF) == phys && phys + n * 16 <= 0x800000)
+    {
+        load_vertices_plain(g, m, ldir, phys, n, v0, gm);
+        return;
+    }
+    if ((gm & GM_TEXGEN) && f3x)
+    {
+        f3x_model_dir(g->mv[g->mvi], g->lookat[0], look[0]);
+        f3x_model_dir(g->mv[g->mvi], g->lookat[1], look[1]);
+    }
+    else if (gm & GM_TEXGEN)
     {
         to_model_dir(g->mv[g->mvi], g->lookat[0], look[0]);
         to_model_dir(g->mv[g->mvi], g->lookat[1], look[1]);
@@ -983,7 +1213,7 @@ static void load_vertices_body(H64Gfx *g, u32 phys, u32 n, u32 v0, int fmt)
             gg = rdf8(g, c + 1);
             b = rdf8(g, c + 2);
         }
-        const float xc = g->sys->options.gfxKeepOffscreen ? 0.75f : 1.0f;
+        const float xc = g->sys->options.gfxKeepOffscreen && !g->sys->options.gfxWsNative && !g->projWide ? 0.75f : 1.0f;
         x = px * m[0][0] + py * m[1][0] + pz * m[2][0] + m[3][0];
         y = px * m[0][1] + py * m[1][1] + pz * m[2][1] + m[3][1];
         z = px * m[0][2] + py * m[1][2] + pz * m[2][2] + m[3][2];
@@ -1052,6 +1282,12 @@ static void load_vertices_body(H64Gfx *g, u32 phys, u32 n, u32 v0, int fmt)
                 t = (ty + 1.0f) * 512.0f * 32.0f;
             }
         }
+        if (alight)
+        {
+            r = r * alA1 + alR;
+            gg = gg * alA1 + alG;
+            b = b * alA1 + alB;
+        }
         if ((gm & GM_FOG) && w > 0)
         {
             float f = z / w * fogMul + fogOff;
@@ -1079,6 +1315,7 @@ static void load_vertices_body(H64Gfx *g, u32 phys, u32 n, u32 v0, int fmt)
             v->px = sx;
             v->py = sy;
             v->pz = (vt2 + vs2 * z * iw) * 32.0f;
+            if (f3x && v->pz < 0) v->pz = 0;
             v->iw = iw;
             if (sx >= -1000.0f && sx <= 2000.0f && sy >= -1000.0f && sy <= 2000.0f) v->projGen = vpGen;
         }
@@ -1166,6 +1403,7 @@ static void project_iw(H64Gfx *g, const ClipVtx *c, float iw, H64RenderVertex *o
     o->x = g->vtrans[0] + g->vscale[0] * c->x * iw;
     o->y = g->vtrans[1] - g->vscale[1] * c->y * iw;
     z = (g->vtrans[2] + g->vscale[2] * c->z * iw) * 32.0f;
+    if (g->uc->f3x && z < 0) z = 0;
     o->z = z;
     o->invw = iw;
     o->r = c->r;
@@ -1200,15 +1438,17 @@ static void triangle_body(H64Gfx *g, u32 i0, u32 i1, u32 i2)
     H64RenderVertex sv[16];
     u32 gm = geom(g), flags = 0;
     int n = 3, cur = 0, k, needClip = 0, guard, keep = !g->sys->options.gfxViewportClip || g->sys->options.gfxKeepOffscreen;
+    const int keepY = g->sys->options.gfxViewportClip && g->sys->options.gfxKeepOffscreen;
     float area = 0, iw[3];
     g->nTris++;
     if (i0 >= GFX_VTX_MAX || i1 >= GFX_VTX_MAX || i2 >= GFX_VTX_MAX) return;
     v[0] = &g->vtx[i0];
     v[1] = &g->vtx[i1];
     v[2] = &g->vtx[i2];
-    if (v[0]->clip & v[1]->clip & v[2]->clip & (keep ? CL_W : CL_POSX | CL_NEGX | CL_POSY | CL_NEGY | CL_W))
+    if (v[0]->clip & v[1]->clip & v[2]->clip & (keep ? (keepY ? CL_POSY | CL_NEGY | CL_W : CL_W) : CL_POSX | CL_NEGX | CL_POSY | CL_NEGY | CL_W))
         return;
     guard = !keep && ((v[0]->clip | v[1]->clip | v[2]->clip) & CL_GUARD);
+    if (keepY && ((v[0]->clip | v[1]->clip | v[2]->clip) & (CL_POSY | CL_NEGY))) guard = 2;
     if (!guard && v[0]->projGen == g->vpGen && v[1]->projGen == g->vpGen && v[2]->projGen == g->vpGen)
     {
         GfxTri *t;
@@ -1229,7 +1469,7 @@ static void triangle_body(H64Gfx *g, u32 i0, u32 i1, u32 i2)
             const GfxVtx *s = v[k];
             cv = (gm & GM_SMOOTH) ? s : v[0];
             o->x = s->px; o->y = s->py; o->z = s->pz; o->invw = s->iw;
-            o->r = cv->r; o->g = cv->g; o->b = cv->b; o->a = cv->a;
+            o->r = cv->r; o->g = cv->g; o->b = cv->b; o->a = g->uc->f3x ? s->a : cv->a;
             o->s = s->s * st_scale(g, s); o->t = s->t * st_scale(g, s);
         }
         return;
@@ -1261,7 +1501,7 @@ static void triangle_body(H64Gfx *g, u32 i0, u32 i1, u32 i2)
             poly[0][k].r = poly[0][0].r;
             poly[0][k].g = poly[0][0].g;
             poly[0][k].b = poly[0][0].b;
-            poly[0][k].a = poly[0][0].a;
+            if (!g->uc->f3x) poly[0][k].a = poly[0][0].a;
         }
     if (!needClip)
     {
@@ -1287,8 +1527,12 @@ static void triangle_body(H64Gfx *g, u32 i0, u32 i1, u32 i2)
         if (guard)
         {
             float cr = g->clipRatio;
-            p[planes][0] = -1.0f; p[planes][1] = 0; p[planes][2] = 0; p[planes][3] = cr; planes++;
-            p[planes][0] = 1.0f; p[planes][1] = 0; p[planes][2] = 0; p[planes][3] = cr; planes++;
+            if (guard == 2) cr = 1.0f;
+            else
+            {
+                p[planes][0] = -1.0f; p[planes][1] = 0; p[planes][2] = 0; p[planes][3] = cr; planes++;
+                p[planes][0] = 1.0f; p[planes][1] = 0; p[planes][2] = 0; p[planes][3] = cr; planes++;
+            }
             p[planes][0] = 0; p[planes][1] = -1.0f; p[planes][2] = 0; p[planes][3] = cr; planes++;
             p[planes][0] = 0; p[planes][1] = 1.0f; p[planes][2] = 0; p[planes][3] = cr; planes++;
         }
@@ -1472,6 +1716,7 @@ static void set_viewport(H64Gfx *g, u32 addr)
     g->vtrans[2] = rd16(g, a + 12);
     g->vtrans[3] = rd16(g, a + 14);
     if (++g->vpGen == 0) g->vpGen = 1;
+    if (g->sys->options.gfxKeepOffscreen) ws_classify(g);
 }
 
 static void set_light(H64Gfx *g, u32 addr, int n)
@@ -2239,6 +2484,217 @@ static void run_f3dex2(H64Gfx *g, u32 w0, u32 w1)
     }
 }
 
+static void f3x_lights(H64Gfx *g)
+{
+    const u8 *b = g->f3xLt;
+    int n = g->numLights, i, k;
+    for (i = 0; i <= n; i++)
+    {
+        const u8 *l = b + 0x10 + i * 0x10;
+        for (k = 0; k < 3; k++)
+        {
+            g->lightCol[i][k] = s_u8f[l[k]];
+            g->lightDir[i][k] = i < n ? s_s8f[l[8 + k]] : 0.0f;
+        }
+    }
+    for (i = 0; i < 2; i++)
+    {
+        g->lookat[i][0] = s_s8f[b[8 + i * 4]];
+        g->lookat[i][1] = s_s8f[b[9 + i * 4]];
+        g->lookat[i][2] = s_s8f[b[10 + i * 4]];
+    }
+}
+
+static void f3x_task_start(H64Gfx *g)
+{
+    static const u8 fx[0x20] = { 0xFF, 0xFF, 0xA0, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0x44, 0xD3, 0x6C, 0xB3 };
+    memset(g->f3xLt, 0, sizeof(g->f3xLt));
+    memcpy(g->f3xFx, fx, sizeof(fx));
+    g->f3xAlCol[0] = 255.0f; g->f3xAlCol[1] = 165.0f; g->f3xAlCol[2] = 0.0f;
+    g->numLights = 0;
+    f3x_lights(g);
+}
+
+static void f3x_viewport(H64Gfx *g, u32 addr)
+{
+    set_viewport(g, addr);
+    g->vscale[1] = -g->vscale[1];
+    g->vscale[2] /= 32.0f;
+    g->vtrans[2] /= 32.0f;
+}
+
+static void f3x_branch_z(H64Gfx *g, u32 w0, u32 w1)
+{
+    u32 n = (w0 & 0xFF) >> 1;
+    const GfxVtx *v;
+    s32 z;
+    if (n >= GFX_VTX_MAX) return;
+    v = &g->vtx[n];
+    if (v->w > 0)
+    {
+        float sz = (g->vtrans[2] + g->vscale[2] * v->z / v->w) * 32.0f;
+        if (sz < 0) sz = 0;
+        z = sz >= 32767.0f ? 0x7FFFFFFF : (s32)(sz * 65536.0f);
+    }
+    else
+        z = 0x7FFFFFFF;
+    if (z < (s32)w1) g->pc[g->pci] = seg_to_phys(g, g->half1);
+}
+
+static void f3x_snake(H64Gfx *g, u32 w0)
+{
+    u32 a = w0 & 0xFF, b = (w0 >> 8) & 0xFF, c = (w0 >> 16) & 0xFF;
+    u32 p = (g->pc[g->pci] - 4) & 0x7FFFFF, k;
+    for (k = 0; k < 4096; k++)
+    {
+        triangle(g, (a >> 1) & 0x3F, (b >> 1) & 0x3F, (c >> 1) & 0x3F);
+        if (a & 0x80) break;
+        {
+            u32 v = rd8(g, p++);
+            if (v & 1) c = a;
+            else b = a;
+            a = v;
+        }
+    }
+    g->pc[g->pci] = (p + 7) & ~7u;
+}
+
+static void f3x_strip_fan(H64Gfx *g, u32 w0, u32 w1, int fan)
+{
+    u32 by[7], k;
+    by[0] = (w0 >> 16) & 0xFF; by[1] = (w0 >> 8) & 0xFF; by[2] = w0 & 0xFF;
+    by[3] = w1 >> 24; by[4] = (w1 >> 16) & 0xFF; by[5] = (w1 >> 8) & 0xFF; by[6] = w1 & 0xFF;
+    for (k = 0; k < 5; k++)
+    {
+        u32 i0 = by[k], i1 = by[k + 1], i2 = by[k + 2];
+        if (i2 & 0x80) break;
+        if (fan) i0 = by[0];
+        else if (k & 1) { u32 t = i1; i1 = i2; i2 = t; }
+        triangle(g, (i0 >> 1) & 0x7F, (i1 >> 1) & 0x7F, (i2 >> 1) & 0x7F);
+    }
+}
+
+static void f3x_store(u8 *mem, u32 size, u32 ofs, u32 w1, int half)
+{
+    if (half) { if (ofs + 2 <= size) h64_store_be16(mem + ofs, (u16)w1); }
+    else if (ofs + 4 <= size) h64_store_be32(mem + ofs, w1);
+}
+
+static void run_f3dex3(H64Gfx *g, u32 w0, u32 w1)
+{
+    u32 cmd = w0 >> 24;
+    int ag = g->uc->f3x == F3DX_AGLAB2;
+    switch (cmd)
+    {
+    case 0x02:
+        if (ag) return;
+        modify_vertex(g, (w0 & 0xFFFF) >> 1, (w0 >> 16) & 0xFF, w1);
+        if (((w0 >> 16) & 0xFF) == 0x1C && ((w0 & 0xFFFF) >> 1) < GFX_VTX_MAX) g->vtx[(w0 & 0xFFFF) >> 1].sz /= 32.0f;
+        return;
+    case 0x04: f3x_branch_z(g, w0, w1); return;
+    case 0x08:
+        if (ag) f3x_snake(g, w0);
+        else f3x_strip_fan(g, w0, w1, 0);
+        return;
+    case 0x09:
+        if (ag)
+        {
+            u32 a2 = w0 & 0xFFFF, a1 = (0xFF00u - w0) & 0xFFFF;
+            g->f3xAlCol[0] = s_u8f[w1 >> 24];
+            g->f3xAlCol[1] = s_u8f[(w1 >> 16) & 0xFF];
+            g->f3xAlCol[2] = s_u8f[(w1 >> 8) & 0xFF];
+            h64_store_be16(g->f3xFx + 0x0C, (u16)a1);
+            h64_store_be16(g->f3xFx + 0x0E, (u16)a2);
+        }
+        else
+            f3x_strip_fan(g, w0, w1, 1);
+        return;
+    case 0x0A:
+    {
+        u32 back = (w0 >> 8) & 0xFF, ofs;
+        const u8 *c;
+        if (ag) return;
+        ofs = 0x10 + (u32)g->numLights * 0x10 - back;
+        if (ofs + 3 > sizeof(g->f3xLt)) return;
+        c = g->f3xLt + ofs;
+        rdp_passthrough(g, w1, (u32)c[0] << 24 | (u32)c[1] << 16 | (u32)c[2] << 8 | (w0 & 0xFF));
+        return;
+    }
+    case 0x0B:
+        g->segments[((w0 & 0xFFF) >> 2) & 0xF] = seg_to_phys(g, w1);
+        return;
+    case 0xD4: return;
+    case 0xD5:
+    {
+        u32 a, size = w0 & 0xFFFFFF, i;
+        u16 val = (u16)g->half1;
+        if (ag) return;
+        a = seg_to_phys(g, w1) & ~15u;
+        if (!(g->warned & 0x100))
+        {
+            H64_INFO("[gfx] F3DEX3 G_MEMSET %06X, %u bytes, value %04X", a, size, val);
+            g->warned |= 0x100;
+        }
+        for (i = 0; i + 1 < size && a + i + 1 < 0x800000u; i += 2) h64_rdram_store16(g->sys->rdram, a + i, val);
+        return;
+    }
+    case 0xD6:
+        if (ag) f3x_branch_z(g, w0, w1);
+        return;
+    case 0xDA:
+    {
+        u32 p = (w0 & 0xFF) ^ 1;
+        if (ag) p ^= 2;
+        do_matrix(g, w1, p & 4, p & 2, p & 1);
+        return;
+    }
+    case 0xDB:
+    {
+        u32 index = (w0 >> 16) & 0xFF, ofs = w0 & 0x7FFF;
+        int half = (w0 & 0x8000) != 0;
+        switch (index)
+        {
+        case 0x00: f3x_store(g->f3xFx, sizeof(g->f3xFx), ofs, w1, half); break;
+        case 0x02:
+            g->numLights = (int)((w1 & 0xFF) >> 4);
+            if (g->numLights > 9) g->numLights = 9;
+            f3x_lights(g);
+            break;
+        case 0x06: g->segments[(ofs >> 2) & 0xF] = w1 & 0x00FFFFFF; break;
+        case 0x08:
+            g->fogMul = (float)(s16)(w1 >> 16);
+            g->fogOff = (float)(s16)w1;
+            break;
+        case 0x0A: f3x_store(g->f3xLt, sizeof(g->f3xLt), 0x10 + ofs, w1, half); f3x_lights(g); break;
+        default: break;
+        }
+        return;
+    }
+    case 0xDC:
+    {
+        u32 idx = w0 & 0xFE, ofs = ((w0 >> 8) & 0xFF) * 8, len = ((w0 >> 19) & 0x1F) * 8 + 8;
+        u32 mIdx = ag ? 0 : 2, vpIdx = ag ? 4 : 6;
+        if (idx == 8) f3x_viewport(g, w1);
+        else if (idx == 10)
+        {
+            u32 a = seg_to_phys(g, w1), k;
+            for (k = 0; k < len && ofs + k < sizeof(g->f3xLt); k++) g->f3xLt[ofs + k] = rd8(g, a + k);
+            f3x_lights(g);
+        }
+        else if (idx == mIdx || idx == vpIdx)
+        {
+            load_matrix(g, seg_to_phys(g, w1), idx == mIdx ? g->mv[g->mvi] : g->proj);
+            g->combinedValid = 0;
+            g->forcedCombined = 0;
+        }
+        return;
+    }
+    default:
+        run_f3dex2(g, w0, w1);
+        return;
+    }
+}
+
 static void bg_copy(H64Gfx *g, u32 addr)
 {
     u32 a = seg_to_phys(g, addr);
@@ -2260,6 +2716,19 @@ static void bg_copy(H64Gfx *g, u32 addr)
     if (frameW <= 0 || frameH <= 0) return;
     imageX %= imageW;
     imageY %= imageH;
+    int whole = g->sys->options.gfxBgWhole && imageX + frameW <= imageW && imageY + frameH <= imageH;
+    if (whole)
+    {
+        H64RenderBg b;
+        memset(&b, 0, sizeof(b));
+        b.addr = ptr; b.fmt = fmt; b.siz = siz; b.pal = pal & 15;
+        b.strideW = (u32)imageW; b.imageW = (u32)imageW; b.imageH = (u32)imageH;
+        b.imageX = imageX * 32; b.imageY = imageY * 32;
+        b.frameX = frameX * 4; b.frameY = frameY * 4; b.frameW = frameW * 4; b.frameH = frameH * 4;
+        b.scaleW = b.scaleH = 1024;
+        b.copy = 1;
+        out_bg(g, &b);
+    }
     for (y = 0; y < frameH; y += rows)
     {
         s32 sy = (imageY + y) % imageH, x, span;
@@ -2295,15 +2764,17 @@ static void bg_copy(H64Gfx *g, u32 addr)
             }
         }
     }
+    if (whole) out_bg(g, 0);
 }
 
 static void bg_1cyc_part(H64Gfx *g, u32 ptr, u32 fmt, u32 siz, u32 pal, u32 bpp, u32 tmemBytes, s32 imageX, s32 imageW,
-                         s32 strideW, s32 imageY, s32 imageH, s32 frameX, s32 frameW, s32 frameY, s32 frameH, s32 scaleW, s32 scaleH)
+                         s32 strideW, s32 imageY, s32 imageH, s32 frameX, s32 frameW, s32 frameY, s32 frameH, s32 scaleW, s32 scaleH,
+                         int flipS)
 {
     s32 xa, xw;
     for (xa = 0; xa < frameW; xa += xw)
     {
-        s32 sa = (imageX + xa * scaleW / 128) % (imageW * 32), texW, ya, yh;
+        s32 sa = (imageX + xa * scaleW / 128) % (imageW * 32), texW, ya, yh, sx0;
         u32 lineBytes;
         xw = frameW - xa;
         if ((s32)((s64)xw * scaleW / 128) > imageW * 32 - sa)
@@ -2312,8 +2783,14 @@ static void bg_1cyc_part(H64Gfx *g, u32 ptr, u32 fmt, u32 siz, u32 pal, u32 bpp,
         if (xw <= 0) xw = 4;
         for (;;)
         {
+            sx0 = sa >> 5;
             texW = ((sa & 31) + xw * scaleW / 128) / 32 + 2;
-            if (texW > imageW - (sa >> 5)) texW = imageW - (sa >> 5);
+            if (texW > imageW - sx0) texW = imageW - sx0;
+            if (siz == 0)
+            {
+                if (sx0 & 1) { sx0--; texW++; }
+                texW = (texW + 1) & ~1;
+            }
             lineBytes = ((u32)texW * bpp + 63) / 64 * 8;
             if (lineBytes * 2 <= tmemBytes || xw <= 4) break;
             xw = (xw / 2 + 3) & ~3;
@@ -2321,7 +2798,7 @@ static void bg_1cyc_part(H64Gfx *g, u32 ptr, u32 fmt, u32 siz, u32 pal, u32 bpp,
         if (lineBytes * 2 > tmemBytes) { g->abort = 1; return; }
         for (ya = 0; ya < frameH; ya = yh)
         {
-            s32 ta = imageY + ya * scaleH / 128, ty0 = ta >> 5, fit = (s32)(tmemBytes / lineBytes), tyMax, rows, sx0 = sa >> 5;
+            s32 ta = imageY + ya * scaleH / 128, ty0 = ta >> 5, fit = (s32)(tmemBytes / lineBytes), tyMax, rows;
             u32 line = lineBytes / 8, xh = (u32)(frameX + xa), yt = (u32)(frameY + ya), xl, yl;
             u64 w[2];
             tyMax = ty0 + fit - 2;
@@ -2335,17 +2812,37 @@ static void bg_1cyc_part(H64Gfx *g, u32 ptr, u32 fmt, u32 siz, u32 pal, u32 bpp,
             if (rows < 1) break;
             xl = xh + (u32)xw;
             yl = yt + (u32)(yh - ya);
+            if (flipS)
+            {
+                xh = (u32)(frameX + frameW - xa - xw);
+                xl = xh + (u32)xw;
+            }
+            if (siz == 0)
+            {
+                out_rdp1(g, 0xFD000000u | (fmt << 21) | (1u << 19) | (u32)(strideW / 2 - 1), ptr);
+                out_rdp1(g, 0xF5000000u | (fmt << 21) | (1u << 19) | (line << 9), 0x07000000u);
+                out_rdp1(g, 0xE6000000u, 0);
+                out_rdp1(g, 0xF4000000u | ((u32)(sx0 / 2) << 14) | ((u32)ty0 << 2),
+                         0x07000000u | ((u32)((sx0 + texW) / 2 - 1) << 14) | ((u32)(ty0 + rows - 1) << 2));
+            }
+            else
+            {
             out_rdp1(g, 0xFD000000u | (fmt << 21) | (siz << 19) | (u32)(strideW - 1), ptr);
             out_rdp1(g, 0xF5000000u | (fmt << 21) | (siz << 19) | (line << 9), 0x07000000u);
             out_rdp1(g, 0xE6000000u, 0);
             out_rdp1(g, 0xF4000000u | ((u32)sx0 << 14) | ((u32)ty0 << 2),
                      0x07000000u | ((u32)(sx0 + texW - 1) << 14) | ((u32)(ty0 + rows - 1) << 2));
+            }
             out_rdp1(g, 0xE7000000u, 0);
             out_rdp1(g, 0xF5000000u | (fmt << 21) | (siz << 19) | (line << 9),
                      ((pal & 15) << 20) | (2u << 18) | (2u << 8));
             out_rdp1(g, 0xF2000000u | ((u32)sx0 << 14) | ((u32)ty0 << 2),
                      ((u32)(sx0 + texW - 1) << 14) | ((u32)(ty0 + rows - 1) << 2));
             w[0] = ((u64)(0xE4000000u | ((xl & 0xFFF) << 12) | (yl & 0xFFF)) << 32) | (((xh & 0xFFF) << 12) | (yt & 0xFFF));
+            if (flipS)
+                w[1] = ((u64)((((u32)(sa + (xw - 4) * scaleW / 128) & 0xFFFF) << 16) | ((u32)ta & 0xFFFF)) << 32) |
+                       (((u32)(-scaleW) & 0xFFFF) << 16) | ((u32)scaleH & 0xFFFF);
+            else
             w[1] = ((u64)((((u32)sa & 0xFFFF) << 16) | ((u32)ta & 0xFFFF)) << 32) |
                    (((u32)scaleW & 0xFFFF) << 16) | ((u32)scaleH & 0xFFFF);
             out_rdp(g, w, 2);
@@ -2371,8 +2868,13 @@ static void bg_1cyc(H64Gfx *g, u32 addr)
         if (limW > 0 && frameW > limW) frameW = limW;
         if (limH > 0 && frameH > limH) frameH = limH;
     }
-    if (flip || (siz != 1 && siz != 2) || cycle > 1 || imageW <= 0 || imageH <= 0 || scaleW <= 0 || scaleH <= 0)
+    int siz4 = siz == 0 && g->sys->options.gfxS2dex1 && !(imageW & 1);
+    int flipS = flip == 1 && g->sys->options.gfxS2dex1;
+    if ((flip && !flipS) || (siz != 1 && siz != 2 && !siz4) || cycle > 1 || imageW <= 0 || imageH <= 0 || scaleW <= 0 || scaleH <= 0)
     {
+        H64_DEBUG("[gfx] G_BG_1CYC left to the LLE RSP: image %dx%d at %d,%d (10.5), frame %d,%d %dx%d (10.2), fmt %u siz %u "
+                  "pal %u flip %u scale %04X %04X cycle %u", imageW, imageH, imageX, imageY, frameX, frameY, frameW, frameH,
+                  fmt, siz, pal, flip, scaleW, scaleH, cycle);
         g->abort = 1;
         return;
     }
@@ -2382,7 +2884,20 @@ static void bg_1cyc(H64Gfx *g, u32 addr)
     imageX %= imageW * 32;
     imageY %= imageH * 32;
     strideW = imageW;
-    if (g->sys->options.gfxS2dex1 && (u32)imageW * bpp >= 64) strideW = (s32)(((u32)imageW * bpp / 64) * 64 / bpp);
+    if ((u32)imageW * bpp >= 64) strideW = (s32)(((u32)imageW * bpp / 64) * 64 / bpp);
+    int whole = g->sys->options.gfxBgWhole && !flipS && imageX + (s32)(((s64)frameW * scaleW) / 128) <= imageW * 32 &&
+                imageY + (s32)(((s64)frameH * scaleH) / 128) <= imageH * 32;
+    if (whole)
+    {
+        H64RenderBg b;
+        memset(&b, 0, sizeof(b));
+        b.addr = ptr; b.fmt = fmt; b.siz = siz; b.pal = pal & 15;
+        b.strideW = (u32)strideW; b.imageW = (u32)imageW; b.imageH = (u32)imageH;
+        b.imageX = imageX; b.imageY = imageY;
+        b.frameX = frameX; b.frameY = frameY; b.frameW = frameW; b.frameH = frameH;
+        b.scaleW = scaleW; b.scaleH = scaleH;
+        out_bg(g, &b);
+    }
     for (;;)
     {
         s32 partH = frameH;
@@ -2393,12 +2908,13 @@ static void bg_1cyc(H64Gfx *g, u32 addr)
             if (partH <= 0) partH = 4;
             if (partH > frameH) partH = frameH;
         }
-        bg_1cyc_part(g, ptr, fmt, siz, pal, bpp, tmemBytes, imageX, imageW, strideW, imageY, imageH, frameX, frameW, frameY, partH, scaleW, scaleH);
+        bg_1cyc_part(g, ptr, fmt, siz, pal, bpp, tmemBytes, imageX, imageW, strideW, imageY, imageH, frameX, frameW, frameY, partH, scaleW, scaleH, flipS);
         if (g->abort || partH >= frameH) break;
         imageY = (imageY + (s32)(((s64)partH * scaleH) / 128)) % (imageH * 32);
         frameY += partH;
         frameH -= partH;
     }
+    if (whole) out_bg(g, 0);
 }
 
 #define OBJRM_SHRINK1 0x10
@@ -3507,6 +4023,8 @@ H64Gfx *h64_gfx_create(H64System *sys)
     memset(g->lookat, 0, sizeof(g->lookat));
     memset(g->vscale, 0, sizeof(g->vscale));
     g->vpGen = 1;
+    g->vpSent = 0;
+    g->projWide = g->projWideSent = 0;
     g->pTri = g->pNtri = g->pVtx = g->pNvtx = g->pNlight = 0;
     memset(g->vtrans, 0, sizeof(g->vtrans));
     g->clipRatio = 2.0f;
@@ -3579,6 +4097,21 @@ static void flush_lists(H64System *sys, const PodVec<u64> &words, const PodVec<G
     for (i = 0; i < ops.size(); i++)
     {
         const GfxOp *op = &ops[i];
+        if (op->kind == 2)
+        {
+            if (r && r->background) r->background(r->user, op->count ? (const H64RenderBg *)&words[op->index] : 0);
+            continue;
+        }
+        if (op->kind == 3)
+        {
+            u64 w = words[op->index];
+            u32 b0 = (u32)(w >> 32), b1 = (u32)w;
+            float x0, x1;
+            memcpy(&x0, &b0, 4);
+            memcpy(&x1, &b1, 4);
+            if (r && r->viewport) r->viewport(r->user, x0, x1);
+            continue;
+        }
         if (op->kind == 0)
         {
             if (r) r->rdp(r->user, &words[op->index], op->count);
@@ -3697,8 +4230,9 @@ int h64_gfx_package(H64System *sys, H64Gfx *g, H64GfxOut *out)
     {
         u64 t0 = h64_prof_now(sys);
         std::vector<u64> &r = g->rangeSort;
-        size_t n = 0;
+        size_t n = 0, p = 0;
         r.clear();
+        out->merged.clear();
         for (k = 0; k + 1 < g->loadRanges.size(); k += 2) r.push_back((u64)g->loadRanges[k] << 32 | g->loadRanges[k + 1]);
         std::sort(r.begin(), r.end());
         while (n < r.size())
@@ -3706,14 +4240,49 @@ int h64_gfx_package(H64System *sys, H64Gfx *g, H64GfxOut *out)
             u32 lo = (u32)(r[n] >> 32), hi = (u32)r[n];
             for (n++; n < r.size() && (u32)(r[n] >> 32) <= hi; n++)
                 if ((u32)r[n] > hi) hi = (u32)r[n];
-            h64_rdram_copy(out->snapshot, sys->rdram, lo, hi - lo);
+            out->merged.push_back(lo);
+            out->merged.push_back(hi);
+            {
+                u32 a = lo;
+                while (p + 1 < out->pre.size() && out->pre[p + 1] <= a) p += 2;
+                while (a < hi)
+                {
+                    u32 b = hi;
+                    if (p + 1 < out->pre.size() && out->pre[p] <= a)
+                    {
+                        if (out->pre[p + 1] > hi) a = hi;
+                        else { a = out->pre[p + 1]; p += 2; }
+                        continue;
+                    }
+                    if (p + 1 < out->pre.size() && out->pre[p] < hi) b = out->pre[p];
+                    h64_rdram_copy(out->snapshot, sys->rdram, a, b - a);
+                    a = b;
+                }
+            }
             cimg_check(g, lo, hi, out->cpuRanges);
             sys->prof[H64_PROF_SNAP_BYTES] += hi - lo;
         }
         sys->prof[H64_PROF_GFX_SNAPSHOT] += h64_prof_now(sys) - t0;
     }
     g->loadRanges.clear();
+    out->pre.clear();
     return mustSync;
+}
+
+void h64_gfx_precopy(H64System *sys, H64GfxOut *out, const H64GfxOut *prev)
+{
+    size_t k;
+    u64 t0 = h64_prof_now(sys);
+    out->pre.clear();
+    if (!out->snapshot) out->snapshot = (u8 *)h64_big_alloc(H64_RDRAM_SIZE);
+    if (!out->snapshot || !prev) return;
+    for (k = 0; k + 1 < prev->merged.size(); k += 2)
+    {
+        h64_rdram_copy(out->snapshot, sys->rdram, prev->merged[k], prev->merged[k + 1] - prev->merged[k]);
+        sys->prof[H64_PROF_SNAP_BYTES] += prev->merged[k + 1] - prev->merged[k];
+    }
+    out->pre = prev->merged;
+    sys->prof[H64_PROF_GFX_SNAPSHOT] += h64_prof_now(sys) - t0;
 }
 
 void h64_gfx_render(H64System *sys, H64Gfx *g, H64GfxOut *out)
@@ -3791,7 +4360,11 @@ static int parse_task_lists(H64System *sys, H64Gfx *g, int *fullSync)
     g->objRender = 0;
     memset(g->objStatus, 0, sizeof(g->objStatus));
     g->selAddr = g->selSid = g->selFlag = 0;
-    if (g->sys->options.gfxOtherModeInit || u->omInit) { g->omH = 0x080CFF; g->omL = 0; }
+    if (g->sys->options.gfxOtherModeInit || u->omInit || (u->type == UC_F3DEX2 && !g->sys->options.gfxNoOmInitF3dex2))
+    {
+        g->omH = 0x080CFF;
+        g->omL = 0;
+    }
     g->uc = u;
     if (u->type == UC_ZSORT || u->type == UC_BOSS)
     {
@@ -3823,6 +4396,7 @@ static int parse_task_lists(H64System *sys, H64Gfx *g, int *fullSync)
     memset(g->lookat, 0, sizeof(g->lookat));
     g->lookat[0][1] = 1.0f;
     g->lookat[1][0] = 1.0f;
+    if (u->f3x) f3x_task_start(g);
     g->words.clear();
     g->tris.clear();
     g->ops.clear();
@@ -3868,7 +4442,7 @@ static int gfx_loop(H64System *sys, H64Gfx *g, int *fullSync)
         u32 a = g->pc[g->pci];
         u32 w0 = rd32(g, a), w1 = rd32(g, a + 4);
         g->pc[g->pci] = a + 8;
-        if (g->uc->type == UC_F3DEX2) run_f3dex2(g, w0, w1);
+        if (g->uc->type == UC_F3DEX2) { if (g->uc->f3x) run_f3dex3(g, w0, w1); else run_f3dex2(g, w0, w1); }
         else if (g->uc->type == UC_S2DEX2) run_s2dex2(g, w0, w1);
         else if (g->uc->type == UC_S2DEX1) run_s2dex1(g, w0, w1);
         else if (g->uc->type == UC_ZSORT) run_zsort(g, w0, w1);
@@ -3876,6 +4450,9 @@ static int gfx_loop(H64System *sys, H64Gfx *g, int *fullSync)
         else if (g->uc->type == UC_F5ROGUE) run_f5rogue(g, w0, w1);
         else if (g->uc->type == UC_F5INDI) run_f5indi(g, w0, w1);
         else run_f3d(g, w0, w1);
+        if (g->abort)
+            H64_DEBUG("[gfx] task left to the LLE RSP at command %08X %08X (address %06X, microcode type %d, frame %u)",
+                      w0, w1, a, g->uc->type, sys->vi.frames);
         if (g->dlCount > 0 && --g->dlCount == 0)
         {
             g->dlCount = -1;

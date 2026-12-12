@@ -151,8 +151,25 @@ static void OsdT(int id, int num)
     H64_INFO("[main] %s", en);
 }
 
+static H64System *s_gameSys;
+
+static void ApplyWsPatch(H64System *sys, const Config *c)
+{
+    const int want = c->wide && c->hle && c->wsPatch && !c->achievements;
+    if (want && !sys->wsPatch && !sys->wsAuto)
+    {
+        sys->wsPatch = h64_ws_patch_new(sys->rom.crc1, sys->rom.crc2, sys->rom.region);
+        if (!sys->wsPatch && (c->wsAuto == 1 || (c->wsAuto < 0 && sys->options.gfxWsAuto))) sys->wsAuto = 1;
+        H64_INFO("[ws] widescreen patch: %s", sys->wsPatch ? "on" : sys->wsAuto ? "automatic" : "none for this cartridge");
+    }
+    if (!want && sys->wsAuto == 1) sys->wsAuto = 0;
+    if (sys->wsPatch) h64_cheat_set(sys->wsPatch, 0, want ? 1 : 0);
+    sys->options.gfxWsNative = sys->wsPatch && want && sys->wsAuto != 2;
+}
+
 static void ApplyGraphics(const Config *c)
 {
+    if (s_gameSys) ApplyWsPatch(s_gameSys, c);
     Ps4VideoOptions o;
     o.smooth = c->smooth;
     o.sharpen = c->sharpen;
@@ -169,6 +186,8 @@ static void ApplyGraphics(const Config *c)
     o.viScale = c->viScale;
     o.viDither = c->viDither;
     o.wide = c->wide;
+    o.wideHud = c->hud;
+    o.wideBg = c->pillar;
     ps4_video_set_options(&o);
 }
 
@@ -730,6 +749,7 @@ static int RunGame(IDirect3DDevice9 *dev, Config *c, const char *romPath)
         H64_INFO("[profile] %u CPU cycles an instruction", sys->cpu.cpi);
     }
     ps4_video_attach(sys);
+    s_gameSys = sys;
     ApplyGraphics(c);
     int rdpSync = c->rdpSync >= 0 ? c->rdpSync != 0 : !sys->options.hleGfx;
     ps4_video_set_sync(rdpSync);
@@ -1054,6 +1074,8 @@ static int RunGame(IDirect3DDevice9 *dev, Config *c, const char *romPath)
     sys->aiSink = nullptr;
     XbRaGameEnd(sys);
     if (sys->cheats) { h64_cheat_free(sys->cheats); sys->cheats = NULL; }
+    if (sys->wsPatch) { h64_cheat_free(sys->wsPatch); sys->wsPatch = NULL; }
+    s_gameSys = nullptr;
     h64_system_free(sys);
     free(sys);
     t3 = ps4_now_ms();

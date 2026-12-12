@@ -18,6 +18,7 @@
 #include "ps4_video.h"
 #include "ps4_gpu.h"
 #include "ps4_log.h"
+#include "ps4_ws.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -55,76 +56,18 @@ u64 s_state[64][2];
 u8 s_stateLen[64];
 u64 s_tileCmd[2][8];
 u8 s_tileSet[2][8];
-u32 s_cw = 320;
-u32 s_cycle;
 
-bool ws_wanted(const Video *v) { return s_opt.wide && v->sys && v->sys->options.hleGfx; }
-bool ws_main(const Video *v)
-{
-    if (!ws_wanted(v)) return false;
-    u32 viw = v->sys->vi.regs[2] & 0xFFF;
-    return !viw || (float)s_cw >= (float)viw * 0.98f;
-}
-float ws_x(float px, float fbw) { return fbw * 0.5f + (px - fbw * 0.5f) * 0.75f; }
-bool ws_wide(float w, float fbw) { return w >= fbw * 0.9f; }
-u32 ws_fx(s32 x, bool whole)
-{
-    s32 c = (s32)s_cw * 2, r = c + ((x - c) * 3 + (x >= c ? 2 : -2)) / 4;
-    if (whole) r = (r + 2) & ~3;
-    return (u32)(r < 0 ? 0 : r > 0xFFF ? 0xFFF : r);
-}
+Ps4Ws s_ws;
+int s_show = PS4_WS_SHOW_43;
 
-const u64 *ws_command(const Video *v, u32 op, const u64 *words, u64 *out)
-{
-    const float fbw = (float)s_cw;
-    const bool border = v->sys->options.gfxWsBorder != 0;
-    out[0] = words[0];
-    out[1] = op == 0x24 || op == 0x25 ? words[1] : 0;
-    if (op == 0x2D)
-    {
-        s32 lo = (s32)((words[0] >> 44) & 0xFFF), hi = (s32)((words[0] >> 12) & 0xFFF);
-        if (ws_wide((hi - lo) * 0.25f, fbw) || (border && lo <= 64 && hi >= ((s32)s_cw - 16) * 4)) return words;
-        out[0] = (words[0] & ~((0xFFFull << 44) | (0xFFFull << 12))) | ((u64)ws_fx(lo, false) << 44) | ((u64)ws_fx(hi, false) << 12);
-        return out;
-    }
-    const bool whole = s_cycle >= 2;
-    s32 l = (s32)((words[0] >> 12) & 0xFFF), r = (s32)((words[0] >> 44) & 0xFFF) + (whole ? 4 : 0);
-    if (r <= l || ws_wide((r - l) * 0.25f, fbw) || (border && (l < 4 || r >= (s32)s_cw * 4))) return words;
-    u32 nl, nr;
-    if (op != 0x36 && s_cycle == 2)
-    {
-        s32 w = r - l, c = (s32)ws_fx((l + r) / 2, false) - w / 2;
-        c = (c + 2) & ~3;
-        if (c < 0) c = 0;
-        nl = (u32)c;
-        nr = (u32)(c + w);
-    }
-    else
-    {
-        nl = ws_fx(l, whole);
-        nr = ws_fx(r, whole);
-        if (op != 0x36)
-        {
-            const int sh = op == 0x25 ? 0 : 16;
-            s32 d = (s16)(words[1] >> sh);
-            d = d * 4 / 3;
-            if (d > 32767) d = 32767;
-            if (d < -32768) d = -32768;
-            out[1] = (words[1] & ~(0xFFFFull << sh)) | ((u64)(u16)d << sh);
-        }
-    }
-    if (whole) nr = nr >= 4 ? nr - 4 : 0;
-    if (nr > 0xFFF) nr = 0xFFF;
-    out[0] = (words[0] & ~((0xFFFull << 44) | (0xFFFull << 12))) | ((u64)nr << 44) | ((u64)nl << 12);
-    return out;
-}
+bool ws_wanted(const Video *v) { return v && ps4_ws_active(&s_ws, v->sys) != 0; }
+
 double s_syncWaitMs;
 
-void on_rdp(void *user, const u64 *words, u32 count)
+void send_rdp(void *user, const u64 *words, u32 count)
 {
     Video *v = (Video *)user;
     uint32_t w32[2 * 22];
-    u64 ws[2];
     const u32 op = (u32)(words[0] >> 56) & 0x3F;
     if (op == 0x35 || op == 0x32)
     {
@@ -137,9 +80,6 @@ void on_rdp(void *user, const u64 *words, u32 count)
         s_state[op][0] = words[0];
         s_stateLen[op] = 1;
     }
-    if (op == 0x3F) s_cw = (u32)((words[0] >> 32) & 0x3FF) + 1;
-    else if (op == 0x2F) s_cycle = (u32)(words[0] >> 52) & 3;
-    else if ((op == 0x2D || op == 0x36 || op == 0x24 || op == 0x25) && ws_main(v)) words = ws_command(v, op, words, ws);
     if (op == 0x2D)
     {
         s_scX0 = (float)((words[0] >> 44) & 0xFFF) * 0.25f;
@@ -161,26 +101,28 @@ void on_rdp(void *user, const u64 *words, u32 count)
     }
 }
 
+void on_rdp(void *user, const u64 *words, u32 count)
+{
+    Video *v = (Video *)user;
+    ps4_ws_rdp(&s_ws, v->sys, words, count, send_rdp, user);
+}
+
+void on_viewport(void *user, float x0, float x1)
+{
+    (void)user;
+    ps4_ws_viewport(&s_ws, x0, x1);
+}
+
 void on_triangle(void *user, const H64RenderVertex *a, const H64RenderVertex *b, const H64RenderVertex *c, u32 flags, u32 tile,
                  u32 levels)
 {
     u64 words[22];
-    H64RenderVertex wa, wb, wc;
-    if (ws_main((const Video *)user))
+    H64RenderVertex wv[3];
+    if (ws_wanted((const Video *)user))
     {
-        const float fbw = (float)s_cw;
-        float lo = a->x < b->x ? a->x : b->x, hi = a->x > b->x ? a->x : b->x;
-        if (c->x < lo) lo = c->x;
-        if (c->x > hi) hi = c->x;
-        const bool flat = a->invw == 1.0f && b->invw == 1.0f && c->invw == 1.0f;
-        if (!((lo > -0.6f && lo < 0.6f && hi > fbw - 0.6f && hi < fbw + 0.6f) || (flat && ws_wide(hi - lo, fbw))))
-        {
-            wa = *a; wb = *b; wc = *c;
-            wa.x = ws_x(a->x, fbw);
-            wb.x = ws_x(b->x, fbw);
-            wc.x = ws_x(c->x, fbw);
-            a = &wa; b = &wb; c = &wc;
-        }
+        u64 sc;
+        if (ps4_ws_triangle(&s_ws, ((Video *)user)->sys, a, b, c, wv, &sc)) send_rdp(user, &sc, 1);
+        a = &wv[0]; b = &wv[1]; c = &wv[2];
     }
     {
         float x0 = a->x < b->x ? a->x : b->x, x1 = a->x > b->x ? a->x : b->x;
@@ -196,7 +138,7 @@ void on_triangle(void *user, const H64RenderVertex *a, const H64RenderVertex *b,
         }
     }
     u32 n = h64_rdp_build_triangle(a, b, c, flags, tile, levels, words);
-    if (n) on_rdp(user, words, n);
+    if (n) send_rdp(user, words, n);
 }
 
 }
@@ -214,8 +156,8 @@ u8 *ps4_video_create(int scale)
     v.gpu = new RDP::CommandProcessor(device, nullptr, 0, H64_RDRAM_SIZE, H64_RDRAM_SIZE / 2, flags);
     s_scX0 = s_scY0 = 0;
     s_scX1 = s_scY1 = 4096;
-    s_cw = 320;
-    s_cycle = 0;
+    ps4_ws_reset(&s_ws);
+    s_show = PS4_WS_SHOW_43;
     memset(s_stateLen, 0, sizeof(s_stateLen));
     memset(s_tileSet, 0, sizeof(s_tileSet));
     if (!v.gpu->device_is_supported())
@@ -295,10 +237,13 @@ void ps4_video_attach(H64System *sys)
     if (!s_video) return;
     Video &v = *s_video;
     v.sys = sys;
+    ps4_ws_reset(&s_ws);
+    s_show = PS4_WS_SHOW_43;
     sys->options.gfxKeepOffscreen = ws_wanted(&v);
     v.renderer.user = &v;
     v.renderer.rdp = on_rdp;
     v.renderer.triangle = on_triangle;
+    v.renderer.viewport = on_viewport;
     v.renderer.reset = nullptr;
     sys->renderer = &v.renderer;
 }
@@ -315,6 +260,7 @@ void ps4_video_scanout(H64System *sys)
     opts.vi.dither_filter = s_opt.viDither != 0;
     v.prev = s_opt.deflicker ? v.last : Vulkan::ImageHandle();
     v.last = v.gpu->scanout(opts);
+    s_show = ps4_ws_vi(&s_ws, sys);
     {
         u32 width = sys->vi.regs[2] & 0xFFF, vs = sys->vi.regs[10];
         u32 lines = ((vs & 0x3FF) - ((vs >> 16) & 0x3FF)) / 2;
@@ -354,7 +300,11 @@ double ps4_video_sync_wait_ms(void) { return s_syncWaitMs; }
 void ps4_video_set_options(const Ps4VideoOptions *o)
 {
     s_opt = *o;
+    s_ws.on = o->wide != 0;
+    s_ws.hud = o->wideHud >= 0 && o->wideHud <= 2 ? o->wideHud : 0;
+    s_ws.pillarMode = o->wideBg >= 0 && o->wideBg <= 2 ? o->wideBg : 0;
     if (s_video && s_video->sys) s_video->sys->options.gfxKeepOffscreen = ws_wanted(s_video);
+    if (!ws_wanted(s_video)) s_show = PS4_WS_SHOW_43;
     ps4_gpu_set_vsync(o->vsync != 0);
     if (!o->deflicker && s_video) s_video->prev.reset();
 }
@@ -365,7 +315,9 @@ void ps4_video_draw(void)
     Video &v = *s_video;
     if (!v.last) return;
     const float k = (s_opt.zoom >= 50 && s_opt.zoom <= 200 ? s_opt.zoom : 100) / 100.0f;
-    const bool full = s_opt.stretch || ws_wanted(&v);
+    const bool wideShow = ws_wanted(&v) && s_show == PS4_WS_SHOW_WIDE;
+    const bool sides = ws_wanted(&v) && (s_show == PS4_WS_SHOW_AMBIENT || s_show == PS4_WS_SHOW_BLACK);
+    const bool full = s_opt.stretch || wideShow;
     const float h = PS4_TV_H * k, w = (full ? (float)PS4_TV_W : PS4_TV_H * 4.0f / 3.0f) * k;
     const float x = (PS4_TV_W - w) * 0.5f + s_opt.offsetX * (PS4_TV_W / 1280.0f);
     const float y = (PS4_TV_H - h) * 0.5f + s_opt.offsetY * (PS4_TV_H / 720.0f);
@@ -381,6 +333,12 @@ void ps4_video_draw(void)
     fx.n64Lines = v.n64Lines;
     fx.power = bright[br];
     fx.prevMix = s_opt.deflicker && v.prev ? 0.5f : 0.0f;
+    if (sides && s_show == PS4_WS_SHOW_AMBIENT)
+    {
+        const float g = 0.4f * bright[br];
+        ps4_gpu_picture_side(v.last->get_view(), 0.0f, y, x, h, 0.0f, 1.0f / 12.0f, g);
+        ps4_gpu_picture_side(v.last->get_view(), x + w, y, PS4_TV_W - (x + w), h, 11.0f / 12.0f, 1.0f, g);
+    }
     if (!fx.smooth && !fx.sharpen && !fx.blur && !fx.screen && !br && fx.prevMix == 0.0f)
         ps4_gpu_picture(v.last->get_view(), x, y, w, h);
     else

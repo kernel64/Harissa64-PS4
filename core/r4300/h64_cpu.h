@@ -82,6 +82,7 @@ struct H64Cpu
     int fpuNoTraps;
     int noOvTrap;
     int laxAlign64;
+    int laxAlign;
     double jitFpMin[2];
     u64 jitScratch;
 

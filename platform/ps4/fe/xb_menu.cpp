@@ -195,7 +195,7 @@ void UiMenuNavigate(UiMenu *m, WORD down)
 
 enum { PG_MAIN = 0, PG_PICTURE, PG_EFFECTS, PG_INTERFACE, PG_ADVANCED, PG_ACH, PG_COUNT };
 enum { IT_BACK = 0, IT_PICTURE, IT_EFFECTS, IT_CONTROLS, IT_INTERFACE, IT_ADVANCED, IT_SAVE_ALL, IT_SAVE_GAME,
-       IT_RES, IT_STRETCH, IT_BRIGHT, IT_ZOOM, IT_POSX, IT_POSY,
+       IT_RES, IT_STRETCH, IT_HUD, IT_WSPATCH, IT_PILLAR, IT_BRIGHT, IT_ZOOM, IT_POSX, IT_POSY,
        IT_PRESET, IT_FILTER, IT_HD, IT_SMOOTH, IT_SHARPEN, IT_BLUR, IT_SCREEN, IT_DEFLICKER,
        IT_LANGUAGE, IT_FPS, IT_ART, IT_ART_ALL,
        IT_CPU, IT_HLE, IT_AUDIO, IT_VSYNC,
@@ -339,6 +339,19 @@ static void settings_values(UiMenu *m, const Config *c)
         case IT_SCREEN: sprintf(v, "< %s >", scr[c->screen < 0 || c->screen > 5 ? 0 : c->screen]); break;
         case IT_BRIGHT: sprintf(v, "< %s >", br[c->brightness < 0 || c->brightness > 2 ? 0 : c->brightness]); break;
         case IT_STRETCH: sprintf(v, "< %s >", onoff(c->stretch)); break;
+        case IT_WSPATCH: sprintf(v, "< %s >", onoff(c->wsPatch)); break;
+        case IT_PILLAR:
+        {
+            static const int pillarText[3] = { T_PILLAR_SOFT, T_PILLAR_BLACK, T_PILLAR_OFF };
+            sprintf(v, "< %s >", Tr(pillarText[c->pillar < 0 || c->pillar > 2 ? 0 : c->pillar]));
+            break;
+        }
+        case IT_HUD:
+        {
+            static const int hudText[3] = { T_HUD_EDGES, T_HUD_CENTRE, T_HUD_STRETCHED };
+            sprintf(v, "< %s >", Tr(hudText[c->hud < 0 || c->hud > 2 ? 0 : c->hud]));
+            break;
+        }
         case IT_VSYNC: sprintf(v, "< %s >", c->vsync == 2 ? Tr(T_VSYNC_STRICT) : onoff(c->vsync)); break;
         case IT_DEFLICKER: sprintf(v, "< %s >", onoff(c->deflicker)); break;
 #if XB_PS4
@@ -406,6 +419,9 @@ static void settings_page(UiMenu *m, const Config *c, int page)
         row(m, IT_WIDE, T_PS4_WIDE);
 #endif
         row(m, IT_STRETCH, T_STRETCH);
+        row(m, IT_HUD, T_HUD_POS);
+        row(m, IT_WSPATCH, T_WS_PATCH);
+        row(m, IT_PILLAR, T_PILLAR);
         row(m, IT_BRIGHT, T_BRIGHTNESS);
         row(m, IT_ZOOM, T_PIC_SIZE);
         row(m, IT_POSX, T_PIC_LR);
@@ -1036,6 +1052,9 @@ int SettingsInput(UiMenu *m, Config *c, int perGame, WORD down)
         if (c->stretch) c->wide = 0;
 #endif
         break;
+    case IT_WSPATCH: c->wsPatch = !c->wsPatch; break;
+    case IT_PILLAR: c->pillar = ((c->pillar < 0 || c->pillar > 2 ? 0 : c->pillar) + dir + 3) % 3; break;
+    case IT_HUD: c->hud = ((c->hud < 0 || c->hud > 2 ? 0 : c->hud) + dir + 3) % 3; break;
     case IT_VSYNC: c->vsync = ((c->vsync < 0 || c->vsync >= G_VSYNC_COUNT ? 0 : c->vsync) + dir + G_VSYNC_COUNT) % G_VSYNC_COUNT; break;
     case IT_DEFLICKER: c->deflicker = !c->deflicker; break;
 #if XB_PS4
@@ -1106,6 +1125,123 @@ static int confirm_quit(IDirect3DDevice9 *dev)
         Sleep(16);
     }
 }
+
+#if !XB_PS4
+static void update_line(int font, float size, float bx, float bw, float cy, D3DCOLOR col, const char *text)
+{
+    if (LangRtl()) UiText(font, size, bx + bw, cy, col, text, UI_RIGHT);
+    else UiText(font, size, bx, cy, col, text, UI_LEFT);
+}
+
+static void update_panel(IDirect3DDevice9 *dev, const char *title, const char *line, const char *line2, float f, const char *foot)
+{
+    const float w = 900, h = 270, x = (UI_WIDTH - w) / 2, y = (UI_HEIGHT - h) / 2, bx = x + 48, bw = w - 96;
+    dev->Clear(0, NULL, D3DCLEAR_TARGET, UI_COL_BG_BOTTOM, 1.0f, 0);
+    UiBegin(dev);
+    UiBackdrop();
+    UiPanel(x, y, w, h, 22);
+    update_line(UI_BOLD, 28, bx, bw, y + 62, UI_COL_TEXT, title);
+    if (f >= 0.0f)
+    {
+        float fw = bw * (f > 1.0f ? 1.0f : f);
+        UiRoundRect(bx, y + 98, bw, 12, 6, D3DCOLOR_ARGB(40, 255, 255, 255), D3DCOLOR_ARGB(40, 255, 255, 255));
+        if (f > 0.0f)
+        {
+            if (fw < 12) fw = 12;
+            UiRoundRect(LangRtl() ? bx + bw - fw : bx, y + 98, fw, 12, 6, UI_COL_ACCENT_HI, UI_COL_ACCENT);
+        }
+    }
+    if (line) update_line(UI_REGULAR, 21, bx, bw, y + 140, UI_COL_TEXT2, line);
+    update_line(UI_REGULAR, 17, bx, bw, y + 176, UI_COL_TEXT3, line2 ? line2 : Tr(T_UPDATE_KEEP));
+    if (foot) UiFooter(LangRtl() ? bx + bw - UiFooterWidth(foot) : bx, y + h - 44, foot);
+    UiEnd();
+    dev->Present(NULL, NULL, NULL, NULL);
+}
+
+static void update_offer(IDirect3DDevice9 *dev, const Config *c, const char *version)
+{
+    char ask[160], title[160], line[160];
+    UpdateProgress p;
+    UiInput in;
+    DWORD doneAt = 0;
+    _snprintf(ask, sizeof(ask) - 1, Tr(T_UPDATE_ASK), version, c->updateCheck >= 2 ? "0.0.0" : H64_VERSION_STRING);
+    ask[sizeof(ask) - 1] = 0;
+    UiInputInit(&in);
+    if (c->updateCheck != 3)
+    {
+        for (;;)
+        {
+            WORD down = UiInputPoll(&in);
+            if (down & XINPUT_GAMEPAD_A) break;
+            if (down & (XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_BACK))
+            {
+                H64_INFO("[update] %s declined", version);
+                return;
+            }
+            update_panel(dev, ask, Tr(T_UPDATE_ASK2), NULL, -1.0f, Tr(T_FOOT_UPDATE_ASK));
+            Sleep(16);
+        }
+    }
+    H64_INFO("[update] installing %s", version);
+    ArtPause(1);
+    HdPause(1);
+    UpdateInstallStart();
+    UiInputInit(&in);
+    for (;;)
+    {
+        WORD down = UiInputPoll(&in);
+        float f = -1.0f;
+        const char *foot = NULL;
+        UpdateInstallState(&p);
+        line[0] = 0;
+        if (p.total) f = (float)((double)p.done / (double)p.total);
+        switch (p.stage)
+        {
+        case UPDATE_DOWNLOAD:
+            _snprintf(title, sizeof(title) - 1, Tr(T_UPDATE_DOWNLOADING), version);
+            _snprintf(line, sizeof(line) - 1, Tr(T_UPDATE_MB), (int)(p.done >> 20), (int)(p.total >> 20));
+            if (down & XINPUT_GAMEPAD_B) UpdateInstallCancel();
+            foot = Tr(T_FOOT_UPDATE_CANCEL);
+            break;
+        case UPDATE_VERIFY: strcpy(title, Tr(T_UPDATE_VERIFYING)); break;
+        case UPDATE_EXTRACT: strcpy(title, Tr(T_UPDATE_UNPACKING)); f = -1.0f; break;
+        case UPDATE_INSTALL: strcpy(title, Tr(T_UPDATE_INSTALLING)); f = -1.0f; break;
+        case UPDATE_DONE:
+            _snprintf(title, sizeof(title) - 1, Tr(T_UPDATE_DONE), version);
+            f = 1.0f;
+            if (!doneAt) doneAt = GetTickCount();
+            else if (GetTickCount() - doneAt > 2000)
+            {
+                UpdateRestart();
+                doneAt = GetTickCount();
+            }
+            break;
+        case UPDATE_CANCELLED:
+            ArtPause(0);
+            HdPause(0);
+            return;
+        default:
+            strcpy(title, Tr(T_UPDATE_FAILED));
+            strncpy(line, p.error, sizeof(line) - 1);
+            f = -1.0f;
+            foot = Tr(T_FOOT_HD_BACK);
+            if (down & (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_B))
+            {
+                ArtPause(0);
+                HdPause(0);
+                return;
+            }
+            break;
+        }
+        title[sizeof(title) - 1] = 0;
+        line[sizeof(line) - 1] = 0;
+        update_panel(dev, title, line[0] ? line : NULL, NULL, f, foot);
+        Sleep(16);
+    }
+}
+#else
+static void update_offer(IDirect3DDevice9 *, const Config *, const char *) {}
+#endif
 
 void AboutDraw(void)
 {
@@ -1319,11 +1455,42 @@ static u32 handle_read(void *user, u32 offset, void *buf, u32 len)
     return got;
 }
 
-static HANDLE rom_open(const char *path, H64ZipReader *r, H64ZipEntry *e, int *isZip, u32 *size)
+#if XB_PS4
+struct InnerZip { H64ZipMem mem; u8 data[1]; };
+static int find_inner_zip(void *user, const H64ZipEntry *e)
+{
+    size_t n = strlen(e->name);
+    if (n < 4 || e->size < 0x1000 || e->size > (128u << 20) || (e->method != 0 && e->method != 8)) return 0;
+    if (_stricmp(e->name + n - 4, ".zip")) return 0;
+    *(H64ZipEntry *)user = *e;
+    return 1;
+}
+
+static InnerZip *open_inner_zip(const H64ZipReader *r, H64ZipReader *inner, H64ZipEntry *e)
+{
+    H64ZipEntry z;
+    InnerZip *iz;
+    z.name[0] = 0;
+    if (h64_zip_each(r, find_inner_zip, &z) <= 0 || !z.name[0]) return NULL;
+    iz = (InnerZip *)malloc(sizeof(InnerZip) + z.size);
+    if (!iz) return NULL;
+    if (h64_zip_extract(r, &z, iz->data, z.size)) { free(iz); return NULL; }
+    iz->mem.data = iz->data;
+    iz->mem.size = z.size;
+    inner->user = &iz->mem;
+    inner->size = z.size;
+    inner->read = h64_zip_mem_read;
+    if (h64_zip_find_rom(inner, e)) { free(iz); return NULL; }
+    return iz;
+}
+#endif
+
+static HANDLE rom_open(const char *path, H64ZipReader *r, H64ZipEntry *e, int *isZip, u32 *size, void **inner)
 {
     HANDLE h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     u8 magic[4];
     *isZip = 0;
+    *inner = NULL;
     if (h == INVALID_HANDLE_VALUE) return h;
     r->user = h;
     r->size = GetFileSize(h, NULL);
@@ -1331,7 +1498,18 @@ static HANDLE rom_open(const char *path, H64ZipReader *r, H64ZipEntry *e, int *i
     *size = r->size;
     if (handle_read(h, 0, magic, 4) == 4 && magic[0] == 'P' && magic[1] == 'K' && magic[2] == 3 && magic[3] == 4)
     {
+#if XB_PS4
+        if (h64_zip_find_rom(r, e))
+        {
+            H64ZipReader in;
+            InnerZip *iz = open_inner_zip(r, &in, e);
+            if (!iz) { H64_WARN("[rom] no N64 ROM in %s", path); CloseHandle(h); return INVALID_HANDLE_VALUE; }
+            *r = in;
+            *inner = iz;
+        }
+#else
         if (h64_zip_find_rom(r, e)) { H64_WARN("[rom] no N64 ROM in %s", path); CloseHandle(h); return INVALID_HANDLE_VALUE; }
+#endif
         *isZip = 1;
         *size = e->size;
     }
@@ -1344,13 +1522,15 @@ u8 *RomFileLoad(const char *path, u32 *size)
     H64ZipEntry e;
     int zip, ok;
     u32 len;
-    HANDLE h = rom_open(path, &r, &e, &zip, &len);
+    void *inner;
+    HANDLE h = rom_open(path, &r, &e, &zip, &len, &inner);
     u8 *buf;
     if (h == INVALID_HANDLE_VALUE) return NULL;
     buf = (u8 *)malloc(len ? len : 1);
-    if (!buf) { CloseHandle(h); return NULL; }
+    if (!buf) { CloseHandle(h); free(inner); return NULL; }
     ok = zip ? h64_zip_extract(&r, &e, buf, len) == 0 : handle_read(h, 0, buf, len) == len;
     CloseHandle(h);
+    free(inner);
     if (!ok) { H64_WARN("[rom] cannot read %s%s", path, zip ? " (bad zip entry)" : ""); free(buf); return NULL; }
     if (zip) H64_INFO("[rom] %s: %s (%u bytes)", path, e.name, len);
     *size = len;
@@ -1365,12 +1545,14 @@ static u32 read_header(const char *path, H64Rom *rom)
     H64ZipEntry e;
     int zip, ok;
     u32 len;
-    HANDLE h = rom_open(path, &r, &e, &zip, &len);
+    void *inner;
+    HANDLE h = rom_open(path, &r, &e, &zip, &len, &inner);
     memset(rom, 0, sizeof(*rom));
     if (h == INVALID_HANDLE_VALUE) return 0;
     head = (u8 *)malloc(headSize);
     ok = head && len >= headSize && (zip ? h64_zip_extract(&r, &e, head, headSize) == 0 : handle_read(h, 0, head, headSize) == headSize);
     CloseHandle(h);
+    free(inner);
     if (!ok || h64_rom_load(rom, head, headSize)) { free(head); return 0; }
     free(head);
     return len;
@@ -2473,6 +2655,7 @@ int RomBrowser(IDirect3DDevice9 *dev, Config *c, const char *settingsPath, char 
     RomInfo details;
     const int rows = 13;
     char newVersion[32], msg[256], drive[16];
+    int installable = 0;
     DWORD msgAt = 0, demoAt = GetTickCount();
     float selAt = 0;
     msg[0] = 0;
@@ -2531,8 +2714,10 @@ int RomBrowser(IDirect3DDevice9 *dev, Config *c, const char *settingsPath, char 
     memset(&details, 0, sizeof(details));
     if (c->controlsTest >= 0) settings_loop(dev, c, settingsPath, c->controlsTest);
     if (c->artAll && !roms.empty() && art_net_possible(c)) ArtBulkStart(&paths[0], (int)paths.size());
-#if XB_HAS_UPDATE
-    if (c->updateCheck && !c->xenia && h64_fenv_reliable()) UpdateCheckStart(c->updateCheck == 2 ? "0.0.0" : H64_VERSION_STRING);
+#if XB_HAS_UPDATE && XB_PS4
+    if (c->updateCheck) UpdateCheckStart(c->updateCheck >= 2 ? "0.0.0" : H64_VERSION_STRING);
+#elif XB_HAS_UPDATE
+    if (c->updateCheck && !c->xenia && h64_fenv_reliable()) UpdateCheckStart(c->updateCheck >= 2 ? "0.0.0" : H64_VERSION_STRING);
 #endif
     if (c->filesOpen && file_browser(dev, c, settingsPath, path, pathSize) == 1) return 1;
     for (;;)
@@ -2541,12 +2726,24 @@ int RomBrowser(IDirect3DDevice9 *dev, Config *c, const char *settingsPath, char 
         ArtStatus st;
         int n = (int)roms.size();
 #if XB_HAS_UPDATE
+#if XB_PS4
         if (UpdateCheckTake(newVersion, sizeof(newVersion)))
+#else
+        if (UpdateCheckTake(newVersion, sizeof(newVersion), &installable))
+#endif
         {
-            _snprintf(msg, sizeof(msg) - 1, Tr(T_UPDATE_AVAILABLE), newVersion);
-            msg[sizeof(msg) - 1] = 0;
-            msgAt = GetTickCount();
-            H64_INFO("[update] %s", msg);
+            if (installable && !XB_PS4)
+            {
+                update_offer(dev, c, newVersion);
+                UiInputInit(&in);
+            }
+            else
+            {
+                _snprintf(msg, sizeof(msg) - 1, Tr(T_UPDATE_AVAILABLE), newVersion);
+                msg[sizeof(msg) - 1] = 0;
+                msgAt = GetTickCount();
+                H64_INFO("[update] %s", msg);
+            }
         }
 #else
         (void)newVersion;

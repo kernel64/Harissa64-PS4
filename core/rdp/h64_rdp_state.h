@@ -112,6 +112,18 @@ struct H64RdpState
     u32 primitives;
     int probeOn;
     u32 probeX, probeY;
+    struct H64RdpCvgStats *cvgStats;
+};
+
+struct H64RdpCvgStats
+{
+    u64 pixels;
+    u64 pixCov[9];
+    u64 cocSuppressed;
+    u64 cocSuppressedFull;
+    u64 cocMemCov[8];
+    u64 edgeBlend;
+    u64 unblendedOverflow;
 };
 
 struct H64RdpTexel { s32 c[4]; };
@@ -121,6 +133,8 @@ void h64_rdp_sample(H64RdpState *st, const H64RdpTile *tile, const s32 *stIn, in
 void h64_rdp_fetch_texel(const H64RdpState *st, const H64RdpTile *tile, u32 s, u32 t, int tlut, int tlutType,
                          H64RdpTexel *out);
 int h64_rdp_fetch_row_argb(const H64RdpState *st, const H64RdpTile *tile, u32 s0, u32 t, u32 n, int tlut, u32 *out);
+void h64_rdp_tlut_argb(const H64RdpState *st, int tlutType, u32 *pal);
+int h64_rdp_fetch_row_ci(const H64RdpState *st, const H64RdpTile *tile, u32 s0, u32 t, u32 n, const u32 *pal, u32 *out);
 H64RdpState *h64_rdp_state(H64System *sys);
 int h64_rdp_fill8_fast(H64System *sys, const u64 *words, u32 count);
 s32 h64_rdp_sample_copy(H64RdpState *st, const H64RdpTile *tile, s32 s, s32 t, int sOffset, int tlut, int fbSize);

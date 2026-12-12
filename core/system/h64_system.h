@@ -16,6 +16,7 @@
 #include "../scheduler/h64_scheduler.h"
 
 #define H64_RDRAM_SIZE 0x800000u
+#define H64_RDRAM_SINK 64u
 
 #define MI_INTR_SP 0x01u
 #define MI_INTR_SI 0x02u
@@ -80,6 +81,8 @@ enum
 struct H64Options
 {
     int hleBoot;
+    int rspNoLoopSkip;
+    int rspNoJit;
     int emux;
     int noRdpDraw;
     int hleAudio;
@@ -89,7 +92,11 @@ struct H64Options
     int gfxLateParse;
     int gfxViewportClip;
     int gfxKeepOffscreen;
+    int gfxWsNative;
+    int gfxWsHudCentre;
+    int gfxWsAuto;
     int gfxOtherModeInit;
+    int gfxNoOmInitF3dex2;
     int gfxNoCopyBack;
     int gfxS2dex1;
     int gfxCopyBackFull;
@@ -116,6 +123,11 @@ struct H64Options
     int gfxLodTile;
     int gfxDecalStencil;
     int gfxSkipZImage;
+    int gfxSoftSprites;
+    int gfxScreenBlend;
+    int gfxCopyBackSameSize;
+    int gfxBgWhole;
+    int gfxFrameReuse;
     int gfxViLineStart;
     int viIntrLine0;
     u32 gameCpi;
@@ -124,6 +136,9 @@ struct H64Options
     u32 countWaitPc;
     u32 countWaitStep;
     u32 countWaitQueue;
+    int libdragonWait;
+    int rspLazyPiRead;
+    int dpcMerge;
     int gfxTallFrame;
     int gfxMaskToTile;
     int gfxKeepShown;
@@ -154,7 +169,7 @@ struct H64System
     H64Options options;
 
     u8 *rdram;
-    u8 spMem[0x2000];
+    H64_ALIGN(16) u8 spMem[0x2000];
     u8 pifRam[64];
     H64Rom rom;
     H64SaveMem *save;
@@ -170,6 +185,7 @@ struct H64System
     u64 dpCommand[22];
     u32 dpPendingWords;
     u64 dpCommands;
+    u64 dpcRuns, dpcSyncRuns;
     struct H64DpcAsync *dpcAsync;
     H64Jit *jit;
     struct hle_t *hle;
@@ -204,7 +220,10 @@ struct H64System
     void (*aiSink)(void *user, const u8 *samples, u32 len, u32 rate);
     void *aiUser;
     struct H64CheatList *cheats;
+    struct H64CheatList *wsPatch;
+    int wsAuto;
     void (*viHook)(H64System *sys);
+    void (*rspTaskHook)(H64System *sys, int start);
     void *viUser;
     int cheatButton;
 
@@ -214,6 +233,7 @@ struct H64System
     H64CpuSprite cpuSprite[4];
     u32 cpuSpriteNext;
     H64RspDecode rspDecode;
+    struct H64RspJit *rspJit;
 };
 
 int h64_system_init(H64System *sys, const u8 *romFile, u32 romSize, const H64Options *opt);

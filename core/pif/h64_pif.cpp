@@ -87,6 +87,10 @@ static void joybus_command(H64System *sys, int channel, const u8 *tx, int txLen,
         const H64Pad *p = &sys->pad[channel];
         int pak = channel == 0 && sys->save->pak;
         int rumble = !pak && (sys->rumblePaks & (1u << channel)) != 0;
+        if (tx[0] != 0x01) H64_DEBUG("[pif] f%u port %d cmd %02X", sys->vi.frames, channel + 1, tx[0]);
+        if ((tx[0] == 0x02 || tx[0] == 0x03) && txLen >= 3)
+            H64_DEBUG("[pif] f%u port %d pak %s %04X", sys->vi.frames, channel + 1, tx[0] == 0x02 ? "read" : "write",
+                      ((u32)tx[1] << 8 | tx[2]) & 0xFFE0);
         int both = pak && (sys->rumblePaks & (1u << channel)) != 0;
         switch (tx[0])
         {
@@ -211,6 +215,8 @@ void h64_hle_boot(H64System *sys)
     H64Cpu *cpu = &sys->cpu;
     u32 entry = sys->rom.entryPoint - (sys->rom.cic == H64_CIC_6103 ? 0x100000u :
                                        sys->rom.cic == H64_CIC_6106 ? 0x200000u : 0u);
+    if (sys->rom.cic == H64_CIC_7102)
+        entry = 0x80000480u;
     u32 phys = entry & 0x1FFFFFFFu;
     u32 i, len = 0x100000;
     u32 hdr = h64_load_be32(sys->rom.data);

@@ -28,7 +28,7 @@
 #define XB_HAS_RES_AUTO 1
 #define XB_HAS_NET 1
 #define XB_HAS_HD 0
-#define XB_HAS_UPDATE 0
+#define XB_HAS_UPDATE 1
 #define XB_GAME_DIR "/data/Harissa64-PS4"
 #define XB_SEP '/'
 #define XB_SEP_S "/"

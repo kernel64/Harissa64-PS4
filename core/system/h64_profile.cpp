@@ -30,6 +30,7 @@ static const GameProfile s_profiles[] = {
     { "NDZ", "Duke Nukem: Zero Hour", H64_GP_TALL_FRAME },
     { "NP3", "Pokemon Stadium 2", H64_GP_SMALL_TO_RDRAM },
     { "NFD", "Flying Dragon", H64_GP_COPY_BACK_SAME_WIDTH },
+    { "NKI", "Killer Instinct Gold", H64_GP_COPY_BACK_SAME_WIDTH },
     { "NXO", "Cruis'n Exotica", H64_GP_OTHERMODE_INIT },
     { "NHO", "NHL Blades of Steel '99", H64_GP_BIG_TEX_POOL },
     { "NRE", "Resident Evil 2", H64_GP_RDRAM_COPY | H64_GP_SLOT_BY_WIDTH | H64_GP_TALL_FRAME },
@@ -45,6 +46,7 @@ static const GameProfile s_profiles[] = {
     { "NRR", "Roadsters Trophy", H64_GP_COPY_BACK_SAME_WIDTH },
     { "NM6", "Mega Man 64", H64_GP_COPY_BACK_SAME_WIDTH },
     { "NAL", "Super Smash Bros.", H64_GP_COPY_BACK_SAME_WIDTH },
+    { "CLB", "Mario Party", H64_GP_COPY_BACK_SAME_WIDTH },
     { "NBX", "BattleTanx", H64_GP_BOOT_TIME },
     { "NIJ", "Indiana Jones and the Infernal Machine", H64_GP_BOOT_TIME | H64_GP_TALL_FRAME },
     { "NNA", "Star Wars Episode I: Battle for Naboo", H64_GP_TALL_FRAME | H64_GP_COPY_BACK_SAME_WIDTH },
@@ -76,6 +78,7 @@ static const GameProfile s_profiles[] = {
     { "NGR", "Top Gear Rally", H64_GP_ALPHA_REF0_PASS },
     { "NWO", "World Driver Championship", H64_GP_COPY_BACK_SAME_WIDTH | H64_GP_TALL_FRAME },
     { "NCS", "S.C.A.R.S.", H64_GP_SHORT_GFX_TASK },
+    { "NGE", "GoldenEye 007", H64_GP_SHORT_GFX_TASK },
     { "NGX", "Gauntlet Legends", H64_GP_GFX_STREAM },
     { "NMT", "Magical Tetris Challenge", H64_GP_S2DEX1 | H64_GP_OTHERMODE_INIT },
     { "NK4", "Kirby 64: The Crystal Shards", H64_GP_S2DEX1 | H64_GP_OTHERMODE_INIT },
@@ -96,18 +99,46 @@ enum { H64_GX_SOFT_TINY = 1,
        H64_GX_SKIP_ZIMAGE = 128,
        H64_GX_DECAL_STENCIL = 256,
        H64_GX_ALPHA_DITHER = 512,
-       H64_GX_LOD_TILE = 1024 };
+       H64_GX_LOD_TILE = 1024,
+       H64_GX_SOFT_SPRITES = 2048,
+       H64_GX_SCREEN_BLEND = 4096,
+       H64_GX_COPY_BACK_SAME_SIZE = 8192,
+       H64_GX_BG_WHOLE = 16384,
+       H64_GX_FRAME_REUSE = 32768,
+       H64_GX_WS_HUD_CENTRE = 65536,
+       H64_GX_WS_AUTO = 131072 };
 struct GameExtra { const char *code; u32 extra; };
 static const GameExtra s_extras[] = {
     { "NMQ", H64_GX_SOFT_TINY },
+    { "NRS", H64_GX_WS_HUD_CENTRE },
+    { "NGE", H64_GX_WS_AUTO },
+    { "CZL", H64_GX_WS_AUTO },
+    { "NZL", H64_GX_WS_AUTO },
+    { "NLC", H64_GX_WS_AUTO },
+    { "NBC", H64_GX_WS_AUTO },
+    { "NBL", H64_GX_WS_AUTO },
+    { "NEG", H64_GX_WS_AUTO },
+    { "NGC", H64_GX_WS_AUTO },
+    { "NGM", H64_GX_WS_AUTO },
+    { "NBA", H64_GX_WS_AUTO },
+    { "NH5", H64_GX_WS_AUTO },
+    { "NSF", H64_GX_WS_AUTO },
+    { "NRU", H64_GX_WS_AUTO },
+    { "NSK", H64_GX_WS_AUTO },
+    { "NSB", H64_GX_WS_AUTO },
+    { "NWA", H64_GX_WS_AUTO },
+    { "NW8", H64_GX_WS_AUTO },
+    { "NWG", H64_GX_WS_AUTO },
     { "NLG", H64_GX_COPYBACK_ALPHA | H64_GX_CIMG_FROM_RDRAM },
+    { "NV8", H64_GX_CIMG_FROM_RDRAM },
     { "NCY", H64_GX_MODIFY_ST_HALF },
-    { "NM8", H64_GX_SKIP_ZIMAGE },
-    { "NJP", H64_GX_DECAL_STENCIL },
+    { "NM8", H64_GX_SKIP_ZIMAGE | H64_GX_SOFT_SPRITES | H64_GX_SCREEN_BLEND },
+    { "NJP", H64_GX_DECAL_STENCIL | H64_GX_WS_AUTO },
     { "NMV", H64_GX_XLU_NO_BIAS },
     { "N7I", H64_GX_VI_LINE0 },
     { "NWZ", H64_GX_VI_LINE_START },
     { "NGR", H64_GX_ALPHA_DITHER | H64_GX_LOD_TILE },
+    { "NSQ", H64_GX_COPY_BACK_SAME_SIZE | H64_GX_BG_WHOLE | H64_GX_FRAME_REUSE },
 };
 
 static void apply_idle_yield(H64System *sys);
@@ -145,6 +176,23 @@ void h64_apply_game_profile(H64System *sys)
     sys->options.gfxDecalStencil = (extra & H64_GX_DECAL_STENCIL) != 0;
     sys->options.gfxAlphaDither = (extra & H64_GX_ALPHA_DITHER) != 0;
     sys->options.gfxLodTile = (extra & H64_GX_LOD_TILE) != 0;
+    sys->options.gfxSoftSprites = (extra & H64_GX_SOFT_SPRITES) != 0;
+    sys->options.gfxScreenBlend = (extra & H64_GX_SCREEN_BLEND) != 0;
+    sys->options.gfxCopyBackSameSize = (extra & H64_GX_COPY_BACK_SAME_SIZE) != 0;
+    sys->options.gfxBgWhole = (extra & H64_GX_BG_WHOLE) != 0;
+    sys->options.gfxFrameReuse = (extra & H64_GX_FRAME_REUSE) != 0;
+    sys->options.gfxWsHudCentre = (extra & H64_GX_WS_HUD_CENTRE) != 0;
+    sys->options.gfxWsAuto = (extra & H64_GX_WS_AUTO) != 0;
+    if (!strcmp(sys->rom.name, "Star Revenge 4.9"))
+    {
+        sys->options.gfxLateParse = 1;
+        H64_INFO("[profile] Star Revenge 4.9: late display list parse");
+    }
+    if (sys->rom.crc1 == 0x7965FCBAu && sys->rom.crc2 == 0x8D4A1392u)
+    {
+        sys->options.gfxLateParse = 1;
+        H64_INFO("[profile] Tomorrow Never Dies 64: late display list parse");
+    }
     if (name) H64_INFO("[profile] %s: flags %X%s", name, f, extra ? " (+ extra options)" : "");
 }
 
@@ -152,6 +200,7 @@ struct GameCpi { const char *code; u32 cpi; };
 static const GameCpi s_gameCpi[] = {
     { "NNA", 3 },
     { "NIJ", 3 },
+    { "NDQ", 6 },
 };
 
 struct IdleYield { const char *code; u32 pc, runQueue; };
@@ -174,6 +223,9 @@ static void apply_idle_yield(H64System *sys)
     for (i = 0; i < sizeof(s_gameCpi) / sizeof(s_gameCpi[0]); i++)
         if (!memcmp(sys->rom.gameCode, s_gameCpi[i].code, 3)) sys->options.gameCpi = s_gameCpi[i].cpi;
     sys->options.countWaitPc = sys->options.countWaitStep = sys->options.countWaitQueue = 0;
+    sys->options.libdragonWait = !memcmp(sys->rom.gameCode, "NED", 3);
+    sys->options.dpcMerge = sys->options.libdragonWait && sys->rom.cic == H64_CIC_UNKNOWN;
+    sys->options.rspLazyPiRead = sys->options.dpcMerge && !strcmp(sys->rom.name, "SSF2T64");
     for (i = 0; i < sizeof(s_countWait) / sizeof(s_countWait[0]); i++)
         if (!memcmp(sys->rom.gameCode, s_countWait[i].code, 3))
         {
@@ -237,12 +289,14 @@ void h64_apply_profile_flags(H64System *sys, u32 f)
     sys->options.gfxMaskToTile = (f & H64_GP_MASK_TO_TILE) != 0;
     if (f & H64_GP_FPU_NO_TRAPS) sys->cpu.fpuNoTraps = 1;
     sys->cpu.laxAlign64 = (f & H64_GP_LAX_ALIGN64) != 0;
+    sys->cpu.laxAlign = 0;
     sys->cpu.noOvTrap = (f & H64_GP_NO_OV_TRAP) != 0;
     if (!sys->options.strictCpu)
     {
         sys->options.piOddCart = 1;
         sys->cpu.fpuNoTraps = 1;
         sys->cpu.laxAlign64 = 1;
+        sys->cpu.laxAlign = 1;
         sys->cpu.noOvTrap = 1;
     }
 }

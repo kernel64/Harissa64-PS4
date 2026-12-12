@@ -13,6 +13,8 @@
 #include <vector>
 
 #include "../common/h64_crc32.h"
+#include "../common/h64_endian.h"
+#include "../common/h64_log.h"
 #include "../memory/h64_rdram.h"
 #include "../system/h64_system.h"
 
@@ -362,6 +364,9 @@ static void sys_write(void *user, u32 addr, int bytes, u32 value)
 {
     H64System *sys = (H64System *)user;
     if (addr + (u32)bytes > H64_RDRAM_SIZE) return;
+    if (bytes == 1 ? h64_rdram_load8(sys->rdram, addr) == (u8)value
+                   : h64_rdram_load16(sys->rdram, addr) == (u16)value)
+        return;
     if (bytes == 1) h64_rdram_store8(sys->rdram, addr, (u8)value);
     else h64_rdram_store16(sys->rdram, addr, (u16)value);
     h64_jit_notify_write(sys, addr, (u32)bytes);
@@ -370,9 +375,89 @@ static void sys_write(void *user, u32 addr, int bytes, u32 value)
 void h64_cheat_frame(H64System *sys)
 {
     H64CheatMem mem;
-    if (!sys->cheats || (!sys->cheats->active && !sys->cheats->undo)) return;
     mem.user = sys;
     mem.read = sys_read;
     mem.write = sys_write;
+    if (sys->wsAuto == 1 && sys->vi.frames >= 30)
+    {
+        sys->wsAuto = 2;
+        sys->wsPatch = h64_ws_auto_new(sys);
+        if (!sys->wsPatch) H64_INFO("[ws] automatic 16:9: no guPerspective found");
+    }
+    if (sys->wsPatch && (sys->wsPatch->active || sys->wsPatch->undo)) h64_cheat_run(sys->wsPatch, &mem, 0);
+    if (!sys->cheats || (!sys->cheats->active && !sys->cheats->undo)) return;
     h64_cheat_run(sys->cheats, &mem, sys->cheatButton);
+}
+
+static const char s_wsdb[] =
+#include "h64_wsdb.inc"
+    ;
+
+static const u32 s_guPersp[22] = {
+    0x27BDFF98, 0x44866000, 0x44877000, 0xC7A40078, 0xC7A6007C, 0xC7A80080, 0xAFBF0024, 0xAFA40068,
+    0x44066000, 0x44077000, 0x27A40028, 0xE7A40010, 0xE7A60014, 0x0C000000, 0xE7A80018, 0x27A40028,
+    0x0C000000, 0x8FA50068, 0x8FBF0024, 0x27BD0068, 0x03E00008, 0x00000000 };
+static const u32 s_guPerspWide[22] = {
+    0x27BDFF98, 0xC7A40078, 0xC7A6007C, 0xC7A80080, 0xAFBF0024, 0xAFA40068, 0x44877000, 0x3C013FAB,
+    0x44818000, 0x46107382, 0x44077000, 0x27A40028, 0xE7A40010, 0xE7A60014, 0  , 0xE7A80018,
+    0x27A40028, 0  , 0x8FA50068, 0x8FBF0024, 0x03E00008, 0x27BD0068 };
+
+H64CheatList *h64_ws_auto_new(H64System *sys)
+{
+    std::string text;
+    char line[64];
+    u32 a, k;
+    int found = 0;
+    sprintf(line, "crc %08X-%08X-C:%02X\n gn auto\n cn Widescreen\n", sys->rom.crc1, sys->rom.crc2, sys->rom.region);
+    line[sizeof(line) - 1] = 0;
+    text = line;
+    for (a = 0; a + sizeof(s_guPersp) <= H64_RDRAM_SIZE; a += 4)
+    {
+        u32 w[22];
+        if (h64_rdram_load32(sys->rdram, a) != s_guPersp[0] || h64_rdram_load32(sys->rdram, a + 4) != s_guPersp[1]) continue;
+        for (k = 0; k < 22; k++)
+        {
+            w[k] = h64_rdram_load32(sys->rdram, a + k * 4);
+            if ((w[k] & (k == 13 || k == 16 ? 0xFC000000u : 0xFFFFFFFFu)) != s_guPersp[k]) break;
+        }
+        if (k < 22) continue;
+        for (k = 0; k < 22; k++)
+        {
+            u32 nw = k == 14 ? w[13] : k == 17 ? w[16] : s_guPerspWide[k], h;
+            for (h = 0; h < 2; h++)
+            {
+                u16 o = (u16)(w[k] >> (16 - h * 16)), n = (u16)(nw >> (16 - h * 16));
+                if (o == n) continue;
+                sprintf(line, "  D1%06X FF98\n  81%06X %04X\n", a + 2, a + k * 4 + h * 2, n);
+                line[sizeof(line) - 1] = 0;
+                text += line;
+            }
+        }
+        H64_INFO("[ws] automatic 16:9: guPerspective at %08X", 0x80000000u | a);
+        found++;
+        a += sizeof(s_guPersp) - 4;
+    }
+    if (!found) return NULL;
+    H64CheatList *l = h64_cheat_new();
+    if (!l) return NULL;
+    if (h64_cheat_load_db(l, text.c_str(), text.size(), sys->rom.crc1, sys->rom.crc2, sys->rom.region) < 1)
+    {
+        h64_cheat_free(l);
+        return NULL;
+    }
+    h64_cheat_set(l, 0, 1);
+    return l;
+}
+
+H64CheatList *h64_ws_patch_new(u32 crc1, u32 crc2, u8 country)
+{
+    H64CheatList *l = h64_cheat_new();
+    if (!l) return NULL;
+    if (h64_cheat_load_db(l, s_wsdb, sizeof(s_wsdb) - 1, crc1, crc2, country) < 1)
+    {
+        h64_cheat_free(l);
+        return NULL;
+    }
+    h64_cheat_set(l, 0, 1);
+    return l;
 }

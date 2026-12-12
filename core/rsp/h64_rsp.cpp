@@ -37,6 +37,7 @@ static void dmem_w32u(H64System *sys, u32 a, u32 v) { dmem_w16u(sys, a, v >> 16)
 #define OPF_VECTOR 0x08u
 #define OPF_VNOP   0x10u
 #define OPF_BYPASS 0x20u
+#define OPF_PURE   0x40u
 
 static void rsp_decode(u32 i, H64RspOp *o)
 {
@@ -52,25 +53,25 @@ static void rsp_decode(u32 i, H64RspOp *o)
     switch (i >> 26)
     {
     case 0x00:
-        if (f == 0x00 || f == 0x02 || f == 0x03) { RDEFB(rd); RUSE(rt); }
-        else if (f == 0x04 || f == 0x06 || f == 0x07) { RDEFB(rd); RUSE(rt); RUSE(rs); }
-        else if (f == 0x08) { RUSE(rs); FL(OPF_BRANCH); }
-        else if (f == 0x09) { RDEFB(rd); RUSE(rs); FL(OPF_BRANCH); }
+        if (f == 0x00 || f == 0x02 || f == 0x03) { RDEFB(rd); RUSE(rt); FL(OPF_PURE); }
+        else if (f == 0x04 || f == 0x06 || f == 0x07) { RDEFB(rd); RUSE(rt); RUSE(rs); FL(OPF_PURE); }
+        else if (f == 0x08) { RUSE(rs); FL(OPF_BRANCH | OPF_PURE); }
+        else if (f == 0x09) { RDEFB(rd); RUSE(rs); FL(OPF_BRANCH | OPF_PURE); }
         else if (f == 0x0D) FL(OPF_BRANCH);
-        else if ((f >= 0x20 && f <= 0x27) || f == 0x2A || f == 0x2B) { RDEFB(rd); RUSE(rs); RUSE(rt); }
+        else if ((f >= 0x20 && f <= 0x27) || f == 0x2A || f == 0x2B) { RDEFB(rd); RUSE(rs); RUSE(rt); FL(OPF_PURE); }
         break;
     case 0x01:
-        if (rt == 0x00 || rt == 0x01) { RUSE(rs); FL(OPF_BRANCH); }
-        else if (rt == 0x10 || rt == 0x11) { RDEFB(31); RUSE(rs); FL(OPF_BRANCH); }
+        if (rt == 0x00 || rt == 0x01) { RUSE(rs); FL(OPF_BRANCH | OPF_PURE); }
+        else if (rt == 0x10 || rt == 0x11) { RDEFB(31); RUSE(rs); FL(OPF_BRANCH | OPF_PURE); }
         break;
-    case 0x02: FL(OPF_BRANCH); break;
-    case 0x03: RDEFB(31); FL(OPF_BRANCH); break;
-    case 0x04: case 0x05: RUSE(rs); RUSE(rt); FL(OPF_BRANCH); break;
-    case 0x06: case 0x07: RUSE(rs); FL(OPF_BRANCH); break;
-    case 0x08: case 0x09: case 0x0A: case 0x0B: case 0x0C: case 0x0D: case 0x0E: RDEFB(rt); RUSE(rs); break;
-    case 0x0F: RDEFB(rt); break;
+    case 0x02: FL(OPF_BRANCH | OPF_PURE); break;
+    case 0x03: RDEFB(31); FL(OPF_BRANCH | OPF_PURE); break;
+    case 0x04: case 0x05: RUSE(rs); RUSE(rt); FL(OPF_BRANCH | OPF_PURE); break;
+    case 0x06: case 0x07: RUSE(rs); FL(OPF_BRANCH | OPF_PURE); break;
+    case 0x08: case 0x09: case 0x0A: case 0x0B: case 0x0C: case 0x0D: case 0x0E: RDEFB(rt); RUSE(rs); FL(OPF_PURE); break;
+    case 0x0F: RDEFB(rt); FL(OPF_PURE); break;
     case 0x10:
-        if (rs == 0x00) { RDEF(rt); FL(OPF_LOAD | OPF_STORE); }
+        if (rs == 0x00) { RDEF(rt); FL(OPF_LOAD | OPF_STORE); if (rd != 7) FL(OPF_PURE); }
         else if (rs == 0x04) { RUSE(rt); FL(OPF_LOAD | OPF_STORE); }
         break;
     case 0x12:
@@ -101,7 +102,7 @@ static void rsp_decode(u32 i, H64RspOp *o)
         else if (f >= 0x30 && f <= 0x36) { VDEF(vd); o->vfake |= 1u << vs; VUSE(vt); }
         else if (f == 0x37) { o->vfake |= 1u << vd; FL(OPF_VNOP); }
         break;
-    case 0x20: case 0x21: case 0x23: case 0x24: case 0x25: case 0x27: RDEF(rt); RUSE(rs); FL(OPF_LOAD); break;
+    case 0x20: case 0x21: case 0x23: case 0x24: case 0x25: case 0x27: RDEF(rt); RUSE(rs); FL(OPF_LOAD | OPF_PURE); break;
     case 0x28: case 0x29: case 0x2B: RUSE(rt); RUSE(rs); FL(OPF_STORE); break;
     case 0x32:
         if (rd <= 0x09) { VDEF(vt); RUSE(rs); FL(OPF_LOAD); }
@@ -209,6 +210,7 @@ void h64_rsp_reset(H64System *sys)
     memset(rsp, 0, sizeof(*rsp));
     rsp->status = ST_HALT;
     rsp->nextPc = 4;
+    rsp->imemDirty = 1;
     rsp->current.length = 0xFF8;
     rsp->pending.length = 0;
     h64_rsp_vu_init_tables(rsp);
@@ -243,6 +245,7 @@ void h64_sp_dma_event(H64System *sys)
     u32 i;
     if (!rsp->dmaBusy) return;
     if (d->toRdram) h64_jit_notify_write(sys, d->dramAddr & 0xFFFFF8, d->length + 8);
+    else if (d->memAddr & 0x1000) rsp->imemDirty = 1;
     for (i = 0; i <= d->length; i += 8)
     {
         u32 m = (d->memAddr & 0x1000) | (d->memAddr & 0xFF8);
@@ -327,7 +330,7 @@ void h64_sp_write(H64System *sys, u32 reg, u32 v)
         u32 s = rsp->status;
         int wasHalted = (s & ST_HALT) != 0, i;
 #define SP_PAIR(clr, set) ((v & (clr)) && !(v & (set)) ? -1 : (v & (set)) && !(v & (clr)) ? 1 : 0)
-        if (SP_PAIR(0x0001, 0x0002) < 0) s &= ~ST_HALT;
+        if (SP_PAIR(0x0001, 0x0002) < 0) { s &= ~ST_HALT; rsp->imemDirty = 1; }
         if (SP_PAIR(0x0001, 0x0002) > 0) s |= ST_HALT;
         if (v & 0x0004) s &= ~ST_BROKE;
         if (SP_PAIR(0x0008, 0x0010) < 0) h64_mi_clear(sys, MI_INTR_SP);
@@ -375,12 +378,21 @@ void h64_sp_write(H64System *sys, u32 reg, u32 v)
             }
             else
             {
+                {
+                    const u8 *t = sys->spMem + 0xFC0;
+                    u32 lle = sys->rsp.tasks - sys->rsp.hleTasks;
+                    if (lle <= 16 || (lle & 1023) == 0)
+                        H64_DEBUG("[rsp] LLE task #%u (frame %u): OSTask type %u, ucode %08X, data %08X size %u, data_ptr %08X",
+                                  lle, sys->vi.frames, h64_load_be32(t), h64_load_be32(t + 0x10), h64_load_be32(t + 0x18),
+                                  h64_load_be32(t + 0x1C), h64_load_be32(t + 0x30));
+                }
                 if (sys->options.gfxCostLog &&
                     h64_hle_gfx_measure(sys, &rsp->gfxVerts, &rsp->gfxTris, &rsp->gfxCommands))
                 {
                     rsp->gfxMeasure = 1;
                     rsp->gfxClocks0 = rsp->clocks;
                 }
+                if (sys->rspTaskHook) sys->rspTaskHook(sys, 1);
                 h64_sched_set(&sys->sched, H64_EV_RSP, sys->cpu.cycles + H64_RSP_SLICE);
             }
         }
@@ -529,6 +541,7 @@ u32 h64_rsp_issue(H64System *sys)
     const H64RspOp *op0 = rsp_op(sys, pc0, w0);
     memset(&g, 0, sizeof(g));
     pipe_issue(&g, op0);
+    rsp->loopImpure |= ~op0->flags & OPF_PURE;
     exec_next(sys, w0);
     if (!rsp->singleIssue && !(op0->flags & OPF_BRANCH) && !(rsp->status & (ST_SSTEP | ST_HALT)))
     {
@@ -539,6 +552,7 @@ u32 h64_rsp_issue(H64System *sys)
             rsp->dualIssues++;
             pipe_branch_epilogue(rsp, &g);
             pipe_issue(&g, op1);
+            rsp->loopImpure |= ~op1->flags & OPF_PURE;
             exec_next(sys, w1);
         }
     }
@@ -550,27 +564,142 @@ u32 h64_rsp_issue(H64System *sys)
     return g.clocks;
 }
 
+static void loop_head(H64System *sys)
+{
+    H64Rsp *rsp = &sys->rsp;
+    if (rsp->loopValid && rsp->loopImpure)
+    {
+        rsp->loopRejectPc = rsp->loopPc;
+        rsp->loopPc = 0xFFFFFFFFu;
+        rsp->loopValid = 0;
+        return;
+    }
+    if (rsp->loopValid && rsp->loopSingleIssue == rsp->singleIssue && rsp->loopDelayTarget == rsp->delayTarget &&
+        !memcmp(rsp->loopR, rsp->r, sizeof(rsp->r)) && !memcmp(rsp->loopStage, rsp->stage, sizeof(rsp->stage)))
+    {
+        u64 c = rsp->clocks - rsp->loopClocks;
+        if (c && rsp->cycleFrac >= 3)
+        {
+            u64 k = (u64)(rsp->cycleFrac - 3) / (3 * c);
+            if (k)
+            {
+                u64 n = k * (rsp->instructions - rsp->loopInsns);
+                rsp->stalls += k * (rsp->stalls - rsp->loopStalls);
+                rsp->dualIssues += k * (rsp->dualIssues - rsp->loopDual);
+                rsp->instructions += n;
+                rsp->clocks += k * c;
+                rsp->cycleFrac -= (s32)(3 * k * c);
+                rsp->loopSkipped += n;
+            }
+        }
+    }
+    rsp->loopValid = 1;
+    rsp->loopImpure = 0;
+    memcpy(rsp->loopR, rsp->r, sizeof(rsp->r));
+    memcpy(rsp->loopStage, rsp->stage, sizeof(rsp->stage));
+    rsp->loopSingleIssue = rsp->singleIssue;
+    rsp->loopDelayTarget = rsp->delayTarget;
+    rsp->loopClocks = rsp->clocks;
+    rsp->loopInsns = rsp->instructions;
+    rsp->loopStalls = rsp->stalls;
+    rsp->loopDual = rsp->dualIssues;
+}
+
+static void on_halt(H64System *sys)
+{
+    H64Rsp *rsp = &sys->rsp;
+    rsp->cycleFrac = 0;
+    if (rsp->gfxMeasure)
+    {
+        rsp->gfxMeasure = 0;
+        H64_INFO("[gfxcost] rcp %llu verts %u tris %u commands %u", (unsigned long long)(rsp->clocks - rsp->gfxClocks0),
+                 rsp->gfxVerts, rsp->gfxTris, rsp->gfxCommands);
+    }
+    if (sys->options.hleAudioCheck) h64_hle_check_end(sys);
+    if (sys->rspTaskHook) sys->rspTaskHook(sys, 0);
+}
+
+int h64_rsp_interp_group(H64System *sys)
+{
+    H64Rsp *rsp = &sys->rsp;
+    u32 pc0 = rsp->pc & 0xFFC;
+    if (pc0 == rsp->loopPc && !rsp->delaySlot)
+        loop_head(sys);
+    rsp->cycleFrac -= 3 * (s32)h64_rsp_issue(sys);
+    if (rsp->delaySlot && rsp->delayTarget <= pc0 && rsp->delayTarget != rsp->loopPc &&
+        rsp->delayTarget != rsp->loopRejectPc && !sys->options.rspNoLoopSkip)
+    {
+        rsp->loopPc = rsp->delayTarget;
+        rsp->loopValid = 0;
+    }
+    if (rsp->status & ST_HALT)
+    {
+        on_halt(sys);
+        return 1;
+    }
+    return 0;
+}
+
 void h64_rsp_advance(H64System *sys, u32 cpuCycles)
 {
     H64Rsp *rsp = &sys->rsp;
     if ((rsp->status & ST_HALT) || rsp->hleBusy) return;
     rsp->cycleFrac += (s32)(cpuCycles * 2);
-    while (rsp->cycleFrac >= 3)
+    rsp->loopValid = 0;
+    if (sys->rspJit && !sys->options.rspNoJit)
     {
-        rsp->cycleFrac -= 3 * (s32)h64_rsp_issue(sys);
-        if (rsp->status & ST_HALT)
+        h64_rsp_jit_advance(sys);
+        return;
+    }
+    while (rsp->cycleFrac >= 3)
+        if (h64_rsp_interp_group(sys)) return;
+}
+
+void h64_rsp_decode_op(u32 word, H64RspOp *op) { rsp_decode(word, op); }
+
+void h64_rsp_exec_op(H64System *sys, u32 op, u32 pc) { execute(sys, op, pc); }
+
+u32 h64_rsp_sim_group(H64RspSim *s, u32 w0, u32 w1, int taken, u32 target, u32 *issued, u32 *stalls, u32 *dual)
+{
+    static H64Rsp sim;
+    H64Rsp *rsp = &sim;
+    RspGroup g;
+    H64RspOp o0, o1;
+    u64 st0;
+    memcpy(rsp->stage, s->stage, sizeof(rsp->stage));
+    rsp->singleIssue = s->singleIssue;
+    rsp->delaySlot = s->delaySlot;
+    rsp->delayTarget = s->delayTarget;
+    rsp->stalls = 0;
+    st0 = 0;
+    rsp_decode(w0, &o0);
+    memset(&g, 0, sizeof(g));
+    pipe_issue(&g, &o0);
+    rsp->branchTaken = (o0.flags & OPF_BRANCH) && taken;
+    if (rsp->branchTaken) rsp->nextPc = target & 0xFFF;
+    *issued = 1;
+    *dual = 0;
+    if (!rsp->singleIssue && !(o0.flags & OPF_BRANCH))
+    {
+        rsp_decode(w1, &o1);
+        if (can_dual_issue(&o0, &o1))
         {
-            rsp->cycleFrac = 0;
-            if (rsp->gfxMeasure)
-            {
-                rsp->gfxMeasure = 0;
-                H64_INFO("[gfxcost] rcp %llu verts %u tris %u commands %u", (unsigned long long)(rsp->clocks - rsp->gfxClocks0),
-                         rsp->gfxVerts, rsp->gfxTris, rsp->gfxCommands);
-            }
-            if (sys->options.hleAudioCheck) h64_hle_check_end(sys);
-            return;
+            *dual = 1;
+            pipe_branch_epilogue(rsp, &g);
+            pipe_issue(&g, &o1);
+            rsp->branchTaken = (o1.flags & OPF_BRANCH) && taken;
+            if (rsp->branchTaken) rsp->nextPc = target & 0xFFF;
+            *issued = 2;
         }
     }
+    pipe_end(rsp, &g);
+    pipe_branch_epilogue(rsp, &g);
+    memcpy(s->stage, rsp->stage, sizeof(rsp->stage));
+    s->singleIssue = rsp->singleIssue;
+    s->delaySlot = rsp->delaySlot;
+    s->delayTarget = rsp->delayTarget;
+    *stalls = (u32)(rsp->stalls - st0);
+    return g.clocks;
 }
 
 void h64_rsp_sync(H64System *sys)
@@ -581,6 +710,7 @@ void h64_rsp_sync(H64System *sys)
     delta = now - rsp->syncedCycles;
     rsp->syncedCycles = now;
     if (rsp->status & ST_HALT) return;
+    rsp->syncs++;
     rsp->inSync = 1;
     {
         u64 t0 = h64_prof_now(sys);

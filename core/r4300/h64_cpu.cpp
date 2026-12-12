@@ -293,6 +293,12 @@ int h64_cpu_translate_debug(H64Cpu *cpu, u64 vaddr, u32 *paddr)
 
 #define CHECK_ALIGN(cpu, vaddr, size, write) \
     if ((vaddr) & ((size) - 1)) { address_error((cpu), (vaddr), (write)); return -1; }
+#define CHECK_ALIGN_LAX(cpu, vaddr, size, write) \
+    if ((vaddr) & ((size) - 1)) \
+    { \
+        if (!(cpu)->laxAlign) { address_error((cpu), (vaddr), (write)); return -1; } \
+        vaddr &= ~(u64)((size) - 1); \
+    }
 
 int h64_cpu_read8(H64System *sys, u64 vaddr, u8 *v)
 {
@@ -303,14 +309,14 @@ int h64_cpu_read8(H64System *sys, u64 vaddr, u8 *v)
 int h64_cpu_read16(H64System *sys, u64 vaddr, u16 *v)
 {
     u32 p;
-    CHECK_ALIGN(&sys->cpu, vaddr, 2, 0);
+    CHECK_ALIGN_LAX(&sys->cpu, vaddr, 2, 0);
     if (translate(&sys->cpu, vaddr, ACC_READ, &p)) return -1;
     return h64_bus_read16(sys, p, v);
 }
 int h64_cpu_read32(H64System *sys, u64 vaddr, u32 *v)
 {
     u32 p;
-    CHECK_ALIGN(&sys->cpu, vaddr, 4, 0);
+    CHECK_ALIGN_LAX(&sys->cpu, vaddr, 4, 0);
     if (translate(&sys->cpu, vaddr, ACC_READ, &p)) return -1;
     return h64_bus_read32(sys, p, v);
 }
@@ -337,14 +343,14 @@ int h64_cpu_write8(H64System *sys, u64 vaddr, u32 v)
 int h64_cpu_write16(H64System *sys, u64 vaddr, u32 v)
 {
     u32 p;
-    CHECK_ALIGN(&sys->cpu, vaddr, 2, 1);
+    CHECK_ALIGN_LAX(&sys->cpu, vaddr, 2, 1);
     if (translate(&sys->cpu, vaddr, ACC_WRITE, &p)) return -1;
     return h64_bus_write16(sys, p, v);
 }
 int h64_cpu_write32(H64System *sys, u64 vaddr, u32 v)
 {
     u32 p;
-    CHECK_ALIGN(&sys->cpu, vaddr, 4, 1);
+    CHECK_ALIGN_LAX(&sys->cpu, vaddr, 4, 1);
     if (translate(&sys->cpu, vaddr, ACC_WRITE, &p)) return -1;
     return h64_bus_write32(sys, p, v, 0xFFFFFFFFu);
 }

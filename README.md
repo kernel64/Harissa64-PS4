@@ -11,13 +11,14 @@ Use it only with games you own. No ROMs are included, and none will be.
 - Runs N64 games from `.z64`, `.v64`, `.n64` and `.zip` files, most of them at full speed on a base PS4.
 - Internal resolution: native, x2, x4, or Auto (starts high and steps down when the console cannot keep the game's speed). It can be changed while a game runs.
 - The game pauses while the app is in the background (PS button) and goes on when you come back.
-- 16:9 widescreen with a wider view (not stretched), or the 4:3 picture stretched, or plain 4:3.
+- 4:3 by default. True 16:9 widescreen as an option: a wider view (not stretched), split screens kept in place, the HUD at the screen's sides, full-screen pictures shown 4:3 with soft or black sides, and the game's own 16:9 patch when one is known. Or the 4:3 picture stretched.
 - The N64's own video filters (anti-aliasing, smoothing, dither filter) can each be turned off for a sharper picture; edge smoothing, sharpening, blur, scanlines and CRT effects on top.
 - Save states (9 slots per game), the games' own saves (EEPROM, SRAM, FlashRAM, Controller Pak), Rumble Pak.
 - Up to four controllers: each extra DualShock 4 belongs to another logged-in user of the console.
 - Cheats (mupen64plus's database, plus your own files), with the GameShark button.
 - RetroAchievements (softcore), with the achievements' badges.
 - Box art and game information downloaded for your game list.
+- The game list says when a newer release is published.
 - Menus in English, Spanish, German, French, Arabic, Brazilian Portuguese and Russian.
 
 ## Install

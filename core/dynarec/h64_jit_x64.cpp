@@ -1578,6 +1578,44 @@ static int plain_branch_to(u32 op, u32 pc, u32 target)
     return 0;
 }
 
+static int libdragon_wait_head(H64System *sys, u32 pc, u32 paddr)
+{
+    static const u32 sig[3] = { 0x3C03A404u, 0x8C620010u, 0x30420003u };
+    u32 k, call = 0, count = 0;
+    for (k = 0; k < 16 && paddr + 4 * k + 4 <= H64_RDRAM_SIZE; k++)
+    {
+        u32 w = h64_rdram_load32(sys->rdram, paddr + 4 * k);
+        if ((w >> 26) == 0x03 && !call)
+        {
+            u32 f = ((pc & 0xF0000000u) | ((w & 0x3FFFFFFu) << 2)) & 0x1FFFFFFFu;
+            if (f + 12 <= H64_RDRAM_SIZE && h64_rdram_load32(sys->rdram, f) == sig[0] &&
+                h64_rdram_load32(sys->rdram, f + 4) == sig[1] && h64_rdram_load32(sys->rdram, f + 8) == sig[2])
+                call = 1;
+        }
+        else if (w == 0x40024800u && call) count = 1;
+        else if ((w >> 16) == 0x1040u && count && pc + 4 * k + 4 + ((u32)(s32)(s16)w << 2) == pc)
+            return 1;
+    }
+    return 0;
+}
+
+int h64_jit_count_wait(const u32 *w, u32 pc, u32 *rY, u32 *order, u32 *branch)
+{
+    u32 rX = (w[0] >> 16) & 31, rs = (w[1] >> 21) & 31, rt = (w[1] >> 16) & 31, rD = (w[1] >> 11) & 31;
+    u32 bop = w[2] >> 26, bs = (w[2] >> 21) & 31, brt = (w[2] >> 16) & 31;
+    u32 sop = w[3] >> 26, sbase = (w[3] >> 21) & 31, srt = (w[3] >> 16) & 31;
+    int slotOk = w[3] == 0 || ((sop == 0x23 || sop == 0x37) && (srt == rX || srt == rD) && sbase != rX && sbase != rD && sbase != 0);
+    if ((w[0] & 0xFFE0FFFFu) != 0x40004800u || (w[1] & 0xFC0007FFu) != 0x00000023u || !plain_branch_to(w[2], pc + 8, pc))
+        return 0;
+    if (rX == 0 || rD == 0 || (rs == rX) == (rt == rX) || (rs == rX ? rt : rs) == rD || bs != rD || !slotOk ||
+        !(bop == 0x01 || bop == 0x06 || bop == 0x07))
+        return 0;
+    *rY = rs == rX ? rt : rs;
+    *order = rs == rX ? 0 : 1;
+    *branch = bop == 0x01 ? brt : bop;
+    return 1;
+}
+
 static void classify_idle(H64JitBlock *b, const u32 *ops, u32 n)
 {
     u32 pc = b->vpc;
@@ -1753,6 +1791,19 @@ H64JitBlock *h64_jit_compile(H64System *sys, u32 pc, u32 paddr)
     if (g.native) classify_idle(b, ops, n);
     if (g.native && sys->options.idleYieldPc && pc == sys->options.idleYieldPc) b->idle = 3;
     if (g.native && sys->options.countWaitPc && pc == sys->options.countWaitPc) b->idle = 4;
+    if (g.native && sys->options.libdragonWait && !b->idle && libdragon_wait_head(sys, pc, paddr)) b->idle = 4;
+    if (g.native && !b->idle && paddr + 16 <= H64_RDRAM_SIZE && (paddr & 0xFFF) <= 0xFF0)
+    {
+        u32 w[4], k, rY, order, branch;
+        for (k = 0; k < 4; k++) w[k] = h64_rdram_load32(sys->rdram, paddr + 4 * k);
+        if (h64_jit_count_wait(w, pc, &rY, &order, &branch))
+        {
+            b->idle = 5;
+            b->pollBase = rY;
+            b->pollSize = order;
+            b->pollOff = (s32)branch;
+        }
+    }
     b->fn = 0;
     j->memUsed = (u32)((start - j->mem) + g.c.pos);
 

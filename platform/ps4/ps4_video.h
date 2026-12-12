@@ -26,6 +26,8 @@ struct Ps4VideoOptions
     int viScale;
     int viDither;
     int wide;
+    int wideHud;
+    int wideBg;
 };
 void ps4_video_set_options(const Ps4VideoOptions *o);
 void ps4_video_set_sync(int on);

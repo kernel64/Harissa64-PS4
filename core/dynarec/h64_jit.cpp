@@ -31,9 +31,9 @@ void h64_jit_reset(H64System *sys)
     memset(j->fetch, 0xFF, sizeof(j->fetch));
     j->tlbLinkCount = 0;
     memset(j->tlbHead, 0xFF, sizeof(j->tlbHead));
-    memset(j->indPc, 0xFF, 1024 * sizeof(u32));
-    memset(j->indBody, 0, 1024 * sizeof(u32 *));
-    memset(j->indEnt, 0xFF, 1024);
+    memset(j->indPc, 0xFF, H64_JIT_IND_SIZE * sizeof(u32));
+    memset(j->indBody, 0, H64_JIT_IND_SIZE * sizeof(u32 *));
+    memset(j->indEnt, 0xFF, H64_JIT_IND_SIZE);
     memset(j->codeMap, 0, (H64_RDRAM_SIZE >> H64_JIT_CHUNK_SHIFT) * sizeof(u16));
     j->blockCount = 0;
     j->linkCount = 0;
@@ -44,7 +44,7 @@ void h64_jit_reset(H64System *sys)
     memset(sys->cpu.dtlbR, 0, sizeof(sys->cpu.dtlbR));
     memset(sys->cpu.dtlbW, 0, sizeof(sys->cpu.dtlbW));
     j->memUsed = 0;
-    j->coldBase = (j->memSize / 12 * 5) & ~63u;
+    j->coldBase = j->hotPermille ? (u32)((u64)j->memSize * j->hotPermille / 1000) & ~63u : (j->memSize / 12 * 5) & ~63u;
     j->coldUsed = j->coldBase;
     h64_jit_emit_runtime(sys);
     j->curInvalidated = 1;
@@ -60,14 +60,14 @@ int h64_jit_init(H64System *sys, void *execMem, u32 size, void (*flushIcache)(vo
     j->mem = (u8 *)execMem;
     j->memSize = size;
     j->flushIcache = flushIcache;
-    j->blockCap = size / 512 > 32768 ? size / 512 : 32768;
+    j->blockCap = size / 512 > 65536 ? size / 512 : 65536;
     j->blocks = (H64JitBlock *)calloc(j->blockCap, sizeof(H64JitBlock));
     j->linkCap = 2 * j->blockCap;
     j->links = (H64JitLink *)calloc(j->linkCap, sizeof(H64JitLink));
     j->codeMap = (u16 *)calloc(H64_RDRAM_SIZE >> H64_JIT_CHUNK_SHIFT, sizeof(u16));
-    j->indPc = (u32 *)calloc(1024, sizeof(u32));
-    j->indBody = (u32 **)calloc(1024, sizeof(u32 *));
-    j->indEnt = (s8 *)malloc(1024);
+    j->indPc = (u32 *)calloc(H64_JIT_IND_SIZE, sizeof(u32));
+    j->indBody = (u32 **)calloc(H64_JIT_IND_SIZE, sizeof(u32 *));
+    j->indEnt = (s8 *)malloc(H64_JIT_IND_SIZE);
     if (!j->blocks || !j->links || !j->codeMap || !j->indPc || !j->indBody || !j->indEnt)
     {
         free(j->blocks); free(j->links); free(j->codeMap); free(j->indPc); free(j->indBody); free(j->indEnt); free(j);
@@ -152,7 +152,7 @@ static void unlink_block(H64Jit *j, H64JitBlock *b)
     }
     b->linkHead = -1;
     {
-        u32 k = (b->vpc >> 2) & 1023;
+        u32 k = (b->vpc >> 2) & (H64_JIT_IND_SIZE - 1);
         if (j->indBody[k] == b->body) { j->indBody[k] = 0; j->indPc[k] = 0xFFFFFFFFu; j->indEnt[k] = -1; }
     }
 }
@@ -408,6 +408,35 @@ void h64_jit_run_one(H64System *sys)
         cpu->instructions += k;
         j->stats.idleSkipped += k;
     }
+    if (b->idle == 5 && b->valid && !cpu->branchPending && !interrupt_pending(cpu) && sys->sched.next != H64_NEVER &&
+        sys->sched.next > cpu->cycles + 8 * cpu->cpi && b->paddr + 16 <= H64_RDRAM_SIZE)
+    {
+        u32 w[4], k4, rY, order, branch;
+        for (k4 = 0; k4 < 4; k4++) w[k4] = h64_rdram_load32(sys->rdram, b->paddr + 4 * k4);
+        if (h64_jit_count_wait(w, b->vpc, &rY, &order, &branch))
+        {
+            u64 L = 4ull * cpu->cpi, lo = 0, hi = (sys->sched.next - cpu->cycles) / L, k;
+            u32 y = (u32)cpu->gpr[rY];
+            if (hi) hi--;
+            if (hi > (1u << 24)) hi = 1u << 24;
+            while (lo < hi)
+            {
+                u64 mid = (lo + hi + 1) >> 1;
+                u32 count = (u32)((cpu->cycles + mid * L + 4 * cpu->cpi) >> 1) + cpu->countOffset;
+                s32 v = (s32)(order ? y - count : count - y);
+                int loops = branch == 0 ? v < 0 : branch == 1 ? v >= 0 : branch == 6 ? v <= 0 : v > 0;
+                if (loops) lo = mid;
+                else hi = mid - 1;
+            }
+            k = lo;
+            if (k)
+            {
+                cpu->cycles += k * L;
+                cpu->instructions += k * 4;
+                j->stats.idleSkipped += k * 4;
+            }
+        }
+    }
     if (sys->sched.next < cpu->cycles + (u64)b->insns * cpu->cpi)
     {
         h64_cpu_step(sys);
@@ -420,7 +449,7 @@ void h64_jit_run_one(H64System *sys)
     if (b->kernel && b->valid && !b->idle && !j->noLink && b->body &&
         ((pc32 >= 0x80000000u && pc32 < 0xC0000000u) || (JIT_LINK_TLB && tlbEntry >= 0)))
     {
-        u32 k = (pc32 >> 2) & 1023;
+        u32 k = (pc32 >> 2) & (H64_JIT_IND_SIZE - 1);
         j->indPc[k] = pc32;
         j->indBody[k] = b->body;
         j->indEnt[k] = (s8)((pc32 >= 0x80000000u && pc32 < 0xC0000000u) ? -1 : tlbEntry);
@@ -435,7 +464,7 @@ void h64_jit_run_one(H64System *sys)
         sys->prof[H64_PROF_BLOCKS] += h64_prof_now(sys) - t0;
     }
 
-    if (b->idle && b->valid && cpu->pc == (u64)(s64)(s32)b->vpc && !cpu->branchPending && !interrupt_pending(cpu) &&
+    if (b->idle && b->idle != 5 && b->valid && cpu->pc == (u64)(s64)(s32)b->vpc && !cpu->branchPending && !interrupt_pending(cpu) &&
         sys->sched.next != H64_NEVER && sys->sched.next > cpu->cycles)
     {
         u64 k = (sys->sched.next - cpu->cycles) / ((u64)b->insns * cpu->cpi);
@@ -445,6 +474,11 @@ void h64_jit_run_one(H64System *sys)
             u32 a32 = (u32)a;
             if (a != (u64)(s64)(s32)a32 || (a32 >> 30) != 2 || (a32 & (b->pollSize - 1)) || (a32 & 0x1FFFFFFF) >= H64_RDRAM_SIZE)
                 k = 0;
+        }
+        else if (b->idle == 6)
+        {
+            u64 a = cpu->gpr[b->pollBase] + (u64)(s64)b->pollOff;
+            if (a != 0xFFFFFFFFA4600010ull || (!sys->options.rspLazyPiRead && (!(sys->rsp.status & 1) || sys->rsp.hleBusy))) k = 0;
         }
         if (k > (1u << 24)) k = 1u << 24;
         if (k)

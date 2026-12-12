@@ -65,7 +65,8 @@ static void isv_flush(H64System *sys, u32 len)
 int h64_bus_read32(H64System *sys, u32 paddr, u32 *value)
 {
     paddr &= ~3u;
-    if (paddr - 0x03F00000u < 0x00A00000u) h64_rsp_sync(sys);
+    if (paddr - 0x03F00000u < 0x00A00000u && !(sys->options.rspLazyPiRead && paddr - 0x04600000u < 0x00100000u))
+        h64_rsp_sync(sys);
     if (paddr < 0x03F00000u)
     {
         *value = paddr < H64_RDRAM_SIZE ? h64_rdram_load32(sys->rdram, paddr) : 0;
@@ -131,6 +132,7 @@ int h64_bus_write32(H64System *sys, u32 paddr, u32 value, u32 mask)
         u8 *p = sys->spMem + (paddr & 0x1FFFu);
         u32 old = h64_load_be32(p);
         h64_store_be32(p, (old & ~mask) | (value & mask));
+        if (paddr & 0x1000u) sys->rsp.imemDirty = 1;
         return 0;
     }
     if (paddr < 0x04900000u) { h64_mmio_write(sys, paddr, value, mask); return 0; }

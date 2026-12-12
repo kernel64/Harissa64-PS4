@@ -20,7 +20,8 @@
 // plain writes replaced (as mupen64plus does).
 //
 // h64_cheat_frame runs the active cheats once a frame (the VI event); with no
-// active cheat it does nothing.
+// active cheat it does nothing. It also runs sys->wsPatch, the game's 16:9
+// widescreen patch (h64_ws_patch_new), which is not one of the player's cheats.
 #ifndef H64_CHEAT_H
 #define H64_CHEAT_H
 
@@ -60,5 +61,7 @@ void h64_cheat_states_write(const H64CheatList *list, char *out, size_t size);
 void h64_cheat_states_read(H64CheatList *list, const char *text);
 void h64_cheat_run(H64CheatList *list, const H64CheatMem *mem, int gsButton);
 void h64_cheat_frame(H64System *sys);
+H64CheatList *h64_ws_patch_new(u32 crc1, u32 crc2, u8 country);
+H64CheatList *h64_ws_auto_new(H64System *sys);
 
 #endif

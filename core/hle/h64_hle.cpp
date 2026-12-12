@@ -165,6 +165,7 @@ static ucode_func_t try_audio_task_detection(struct hle_t *hle)
             v = *dram_u32(hle, ucode_data + 0x28);
             switch(v)
             {
+            case 0x1e101320:
             case 0x1e24138c:
                 return &alist_process_audio;
             case 0x1dc8138c:
@@ -372,6 +373,7 @@ static void gfx_render_job(void *arg)
 
 void h64_hle_async_wait(H64System *sys)
 {
+    h64_rdp_async_flush(sys);
     if (sys->asyncWait)
     {
         u64 t0 = h64_prof_now(sys);
@@ -492,6 +494,8 @@ static void stream_submit(H64System *sys)
     s->fullSync = s->mustSync = 0;
     s->parseOnSecond = 0;
     mustSync = h64_gfx_package(sys, hle->gfx, s->out);
+    h64_rdp_async_flush(sys);
+    h64_rdp_async_forget_timg(sys);
     s->renderTicket = sys->asyncStart(sys->asyncUser, gfx_render_job, s);
     if (mustSync) h64_hle_async_wait(sys);
 }
@@ -635,12 +639,19 @@ int h64_hle_try_task(H64System *sys, u32 *statusBits, u32 *busyCycles, int *dpIn
                 if (!sys->asyncParseStart) h64_hle_async_wait(sys);
                 sys->prof[H64_PROF_WAIT_START] += h64_prof_now(sys) - t0;
             }
+            if (sys->options.gfxLateParse && sys->options.gfxShortTask)
+            {
+                struct hle_t::HleGfxSlot *prev = &hle->gfxSlot[hle->gfxSlotNext];
+                h64_gfx_precopy(sys, s->out, prev->used && prev->ran ? prev->out : 0);
+            }
             s->sys = sys;
             s->used = 1;
             s->ran = s->fullSync = s->mustSync = 0;
             s->parseOnSecond = sys->asyncParseStart != NULL && sys->asyncParseWaitTicket != NULL;
             hle->gfxCur = s;
             hle->gfxAsyncPending = 1;
+            h64_rdp_async_flush(sys);
+            h64_rdp_async_forget_timg(sys);
             if (s->parseOnSecond) s->parseTicket = sys->asyncParseStart(sys->asyncUser, gfx_parse_job, s);
             else s->parseTicket = sys->asyncStart(sys->asyncUser, gfx_parse_job, s);
             s->renderTicket = sys->asyncStart(sys->asyncUser, gfx_render_job, s);

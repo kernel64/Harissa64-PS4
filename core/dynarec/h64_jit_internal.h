@@ -12,6 +12,8 @@ struct H64Cpu;
 
 typedef void (*H64JitFn)(H64System *sys);
 
+int h64_jit_count_wait(const u32 *w, u32 pc, u32 *rY, u32 *order, u32 *branch);
+
 struct H64JitBlock
 {
     u32 vpc, paddr;

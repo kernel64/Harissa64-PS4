@@ -39,6 +39,7 @@ struct Ps4PictureFx
 };
 void ps4_gpu_picture_fx(const Vulkan::ImageView &view, const Vulkan::ImageView &prev, float x, float y, float w, float h,
                         const Ps4PictureFx *fx);
+void ps4_gpu_picture_side(const Vulkan::ImageView &view, float x, float y, float w, float h, float u0, float u1, float gain);
 void ps4_gpu_end_frame(void);
 void ps4_gpu_set_vsync(int on);
 double ps4_gpu_flip_wait_ms(void);

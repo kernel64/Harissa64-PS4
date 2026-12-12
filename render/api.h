@@ -36,6 +36,20 @@ enum
     H64_TRI_SHADE = 4
 };
 
+struct H64RenderBg
+{
+    u32 addr;
+    u32 fmt, siz, pal;
+    u32 strideW;
+    u32 imageW, imageH;
+    s32 imageX, imageY;
+    s32 frameX, frameY;
+    s32 frameW, frameH;
+    s32 scaleW, scaleH;
+    u32 copy;
+    u32 pad[2];
+};
+
 struct H64Renderer
 {
     void *user;
@@ -43,6 +57,8 @@ struct H64Renderer
     void (*triangle)(void *user, const H64RenderVertex *v0, const H64RenderVertex *v1, const H64RenderVertex *v2,
                      u32 flags, u32 tile, u32 levels);
     void (*reset)(void *user);
+    void (*background)(void *user, const H64RenderBg *bg);
+    void (*viewport)(void *user, float x0, float x1);
 };
 
 #endif

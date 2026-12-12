@@ -755,6 +755,28 @@ void h64_jit_emit_runtime(H64System *sys)
             ppc_rlwinm(c, 4, 3, 0, 3, 31);
             phys = ppc_b_fwd(c);
             ppc_patch_here(c, mapped);
+            if (st)
+            {
+                u32 notKseg, notGap;
+                ppc_rlwinm(c, 5, 3, 0, 0, 1);
+                ppc_xoris(c, 5, 5, 0x8000);
+                ppc_cmpwi(c, 0, 5, 0);
+                notKseg = ppc_bc_fwd(c, 4, 0, PPC_EQ);
+                ppc_rlwinm(c, 5, 3, 12, 23, 31);
+                ppc_addi(c, 5, 5, -8);
+                ppc_cmplwi(c, 0, 5, 0x3F - 8);
+                notGap = ppc_bc_fwd(c, 4, 0, PPC_LT);
+                if (sz)
+                {
+                    ppc_andi_(c, 5, 3, (1u << sz) - 1);
+                    ppc_put(c, 0x4C820020u);
+                }
+                ppc_lis(c, 4, (s32)(H64_RDRAM_SIZE >> 16));
+                ppc_cmpw(c, 0, 4, 4);
+                ppc_blr(c);
+                ppc_patch_here(c, notKseg);
+                ppc_patch_here(c, notGap);
+            }
             ppc_rlwinm(c, 5, 3, 0, 0, 19);
             ppc_ori(c, 5, 5, 1);
             ppc_rlwinm(c, 6, 3, 22, 22, 29);
@@ -953,7 +975,7 @@ void h64_jit_emit_runtime(H64System *sys)
         ppc_ld(c, 7, (s32)offsetof(H64Jit, runEnd), 8);
         ppc_cmpld(c, 0, 6, 7);
         out[n++] = ppc_bc_fwd(c, 12, 0, PPC_GT);
-        ppc_rlwinm(c, 5, 3, 0, 20, 29);
+        ppc_rlwinm(c, 5, 3, 0, 30 - H64_JIT_IND_BITS, 29);
         load_ptr(&g, 9, (s32)offsetof(H64Jit, indPc), 8);
         ppc_lwzx(c, 10, 9, 5);
         ppc_cmplw(c, 0, 10, 3);
@@ -962,7 +984,7 @@ void h64_jit_emit_runtime(H64System *sys)
 #if defined(H64_JIT_ABI_XBOX)
         ppc_lwzx(c, 10, 9, 5);
 #else
-        ppc_rlwinm(c, 5, 3, 1, 19, 28);
+        ppc_rlwinm(c, 5, 3, 1, 29 - H64_JIT_IND_BITS, 28);
         ppc_ldx(c, 10, 9, 5);
 #endif
         ppc_std(c, 6, (s32)offsetof(H64Jit, blockEndCycles), 8);
@@ -1379,6 +1401,47 @@ static int emit_mem_fast(Gen *g, u32 op, u32 *slow, u32 *nSlowOut)
     H64PpcCode *c = &g->c;
     u32 opc = op >> 26, rs = (op >> 21) & 31, rt = (op >> 16) & 31, size, store = 0, nSlow = *nSlowOut, fpu = 0;
     s32 simm = (s32)(s16)(op & 0xFFFF);
+    if ((opc == 0x22 || opc == 0x26) && rt != 0)
+    {
+        u32 old, d;
+        ppc_addi(c, 3, src_gpr(g, rs, 3), simm);
+        ppc_andi_(c, 7, 3, 3);
+        ppc_rldicr(c, 3, 3, 0, 61);
+        ppc_branch_to(c, g->sys->jit->rtCheck[0][2], 1);
+        slow[nSlow++] = ppc_bc_fwd(c, 4, 0, PPC_EQ);
+        ppc_lwzx(c, 5, JR_RDRAM, 4);
+        if (opc == 0x26) ppc_xori(c, 7, 7, 3);
+        ppc_rlwinm(c, 6, 7, 3, 0, 28);
+        ppc_li(c, 9, -1);
+        old = src_gpr(g, rt, 8);
+        if (opc == 0x22)
+        {
+            ppc_slw(c, 9, 9, 6);
+            ppc_slw(c, 10, 5, 6);
+            ppc_andc(c, 11, old, 9);
+            ppc_or(c, 11, 11, 10);
+            d = dst_gpr(g, rt, 12);
+            ppc_extsw(c, d, 11);
+        }
+        else
+        {
+            u32 full, done;
+            ppc_srw(c, 9, 9, 6);
+            ppc_srw(c, 10, 5, 6);
+            ppc_andc(c, 11, old, 9);
+            ppc_or(c, 11, 11, 10);
+            ppc_cmpwi(c, 0, 6, 0);
+            full = ppc_bc_fwd(c, 4, 0, PPC_EQ);
+            ppc_extsw(c, 11, 5);
+            ppc_patch_here(c, full);
+            d = dst_gpr(g, rt, 12);
+            ppc_mr(c, d, 11);
+            (void)done;
+        }
+        dst_done(g, d, rt);
+        *nSlowOut = nSlow;
+        return 1;
+    }
     switch (opc)
     {
     case 0x31: size = 4; fpu = 1; break;
@@ -1767,6 +1830,7 @@ static int emit_fpu_fast(Gen *g, u32 op, u32 *slow, u32 *nSlow)
     int dbl = fmt == 0x11, arith = funct <= 3, cmp = funct >= 0x30;
     int cvtd = !dbl && funct == 0x21, cvts = dbl && funct == 0x20, toint = funct == 0x0D || funct == 0x24;
     int fromW = fmt == 0x14 && (funct == 0x20 || funct == 0x21);
+    int sqrtOp = funct == 0x04 && g->sys->jit->fastFpu && (fmt == 0x10 || fmt == 0x11);
     int move = fmt == 0 || fmt == 1 || fmt == 2 || fmt == 4 || fmt == 5 || fmt == 6;
     u32 a = 1, b = 2;
     int fast, fc;
@@ -1774,7 +1838,7 @@ static int emit_fpu_fast(Gen *g, u32 op, u32 *slow, u32 *nSlow)
     if (!move)
     {
         if (!g->fpu || (fmt != 0x10 && fmt != 0x11 && !fromW)) return 0;
-        if (!arith && !cmp && funct != 0x06 && funct != 0x05 && funct != 0x07 && !cvtd && !cvts && !toint && !fromW) return 0;
+        if (!arith && !cmp && funct != 0x06 && funct != 0x05 && funct != 0x07 && !cvtd && !cvts && !toint && !fromW && !sqrtOp) return 0;
     }
 
     {
@@ -1906,7 +1970,7 @@ static int emit_fpu_fast(Gen *g, u32 op, u32 *slow, u32 *nSlow)
         fp_result(g, fd, 0);
         return 1;
     }
-    if (arith || cvts) rm_guard(g, slow, nSlow);
+    if (arith || cvts || sqrtOp) rm_guard(g, slow, nSlow);
     if (funct == 0x24 && !g->rmNearest)
     {
         ppc_andi_(c, 6, 5, 2);
@@ -2016,6 +2080,11 @@ static int emit_fpu_fast(Gen *g, u32 op, u32 *slow, u32 *nSlow)
             case 2: if (dbl) ppc_fmul(c, d, a, b); else ppc_fmuls(c, d, a, b); break;
             default: if (dbl) ppc_fdiv(c, d, a, b); else ppc_fdivs(c, d, a, b); break;
             }
+        }
+        else if (sqrtOp)
+        {
+            if (dbl) ppc_fsqrt(c, d, a);
+            else ppc_fsqrts(c, d, a);
         }
         else
             ppc_frsp(c, d, a);
@@ -2439,6 +2508,40 @@ static void classify_idle(H64JitBlock *b, const u32 *ops, u32 n)
             b->pollSize = size;
         }
     }
+    else if (n == 4 && (ops[0] >> 26) == 0x23 && (ops[1] >> 26) == 0x0C && plain_branch_to(ops[2], pc + 8, pc) &&
+             ((ops[2] >> 26) == 0x04 || (ops[2] >> 26) == 0x05))
+    {
+        u32 rX = (ops[0] >> 16) & 31, base = (ops[0] >> 21) & 31, rs = (ops[1] >> 21) & 31, rD = (ops[1] >> 16) & 31;
+        u32 bs = (ops[2] >> 21) & 31, bt = (ops[2] >> 16) & 31, sop = ops[3] >> 26, sbase = (ops[3] >> 21) & 31, srt = (ops[3] >> 16) & 31;
+        int slotOk = ops[3] == 0 || ((sop == 0x23 || sop == 0x37 || sop == 0x27) && srt != rX && srt != rD && srt != base &&
+                                     srt != sbase && srt != 0 && sbase != rX && sbase != rD);
+        if (rs == rX && rD != 0 && rX != 0 && base != rX && base != rD && ((bs == rD && bt == 0) || (bt == rD && bs == 0)) && slotOk)
+        {
+            b->idle = 6;
+            b->pollBase = base;
+            b->pollOff = (s32)(s16)(ops[0] & 0xFFFF);
+            b->pollSize = 4;
+        }
+    }
+    else if (n == 4 && ops[3] == 0 && (ops[1] >> 26) == 0x00 && plain_branch_to(ops[2], pc + 8, pc))
+    {
+        u32 lop = ops[0] >> 26, rX = (ops[0] >> 16) & 31, base = (ops[0] >> 21) & 31;
+        u32 f = ops[1] & 0x3F, rs = (ops[1] >> 21) & 31, rt = (ops[1] >> 16) & 31, rD = (ops[1] >> 11) & 31;
+        u32 rY = rs == rX ? rt : rs, bop = ops[2] >> 26, bs = (ops[2] >> 21) & 31, bt = (ops[2] >> 16) & 31;
+        u32 size = lop == 0x20 || lop == 0x24 ? 1 : lop == 0x21 || lop == 0x25 ? 2 : lop == 0x23 || lop == 0x27 ? 4 : 0;
+        int alu = f == 0x21 || f == 0x23 || f == 0x24 || f == 0x25 || f == 0x26 || f == 0x2A || f == 0x2B;
+        int brOk;
+        if (bop == 0x01 || bop == 0x06 || bop == 0x07) brOk = bs == rD;
+        else brOk = (bs == rD && bt != rX && bt != rD) || (bt == rD && bs != rX && bs != rD);
+        if (size && alu && brOk && rX != 0 && rD != 0 && (rs == rX || rt == rX) && rY != rX && rY != rD &&
+            base != rX && base != rD && ((ops[1] >> 6) & 31) == 0)
+        {
+            b->idle = 2;
+            b->pollBase = base;
+            b->pollOff = (s32)(s16)(ops[0] & 0xFFFF);
+            b->pollSize = size;
+        }
+    }
 }
 
 static int side_branch_ok(u32 op, u32 pc, u32 ds, u32 blockPc)
@@ -2450,6 +2553,44 @@ static int side_branch_ok(u32 op, u32 pc, u32 ds, u32 blockPc)
     if (!cond || is_branch(ds) || ends_block(ds)) return 0;
     if (opc == 0x04 && ((op >> 21) & 31) == rt) return 0;
     return target != sext32(blockPc);
+}
+
+static int libdragon_wait_head(H64System *sys, u32 pc, u32 paddr)
+{
+    static const u32 sig[3] = { 0x3C03A404u, 0x8C620010u, 0x30420003u };
+    u32 k, call = 0, count = 0;
+    for (k = 0; k < 16 && paddr + 4 * k + 4 <= H64_RDRAM_SIZE; k++)
+    {
+        u32 w = h64_load_be32(sys->rdram + paddr + 4 * k);
+        if ((w >> 26) == 0x03 && !call)
+        {
+            u32 f = ((pc & 0xF0000000u) | ((w & 0x3FFFFFFu) << 2)) & 0x1FFFFFFFu;
+            if (f + 12 <= H64_RDRAM_SIZE && h64_load_be32(sys->rdram + f) == sig[0] &&
+                h64_load_be32(sys->rdram + f + 4) == sig[1] && h64_load_be32(sys->rdram + f + 8) == sig[2])
+                call = 1;
+        }
+        else if (w == 0x40024800u && call) count = 1;
+        else if ((w >> 16) == 0x1040u && count && pc + 4 * k + 4 + ((u32)(s32)(s16)w << 2) == pc)
+            return 1;
+    }
+    return 0;
+}
+
+int h64_jit_count_wait(const u32 *w, u32 pc, u32 *rY, u32 *order, u32 *branch)
+{
+    u32 rX = (w[0] >> 16) & 31, rs = (w[1] >> 21) & 31, rt = (w[1] >> 16) & 31, rD = (w[1] >> 11) & 31;
+    u32 bop = w[2] >> 26, bs = (w[2] >> 21) & 31, brt = (w[2] >> 16) & 31;
+    u32 sop = w[3] >> 26, sbase = (w[3] >> 21) & 31, srt = (w[3] >> 16) & 31;
+    int slotOk = w[3] == 0 || ((sop == 0x23 || sop == 0x37) && (srt == rX || srt == rD) && sbase != rX && sbase != rD && sbase != 0);
+    if ((w[0] & 0xFFE0FFFFu) != 0x40004800u || (w[1] & 0xFC0007FFu) != 0x00000023u || !plain_branch_to(w[2], pc + 8, pc))
+        return 0;
+    if (rX == 0 || rD == 0 || (rs == rX) == (rt == rX) || (rs == rX ? rt : rs) == rD || bs != rD || !slotOk ||
+        !(bop == 0x01 || bop == 0x06 || bop == 0x07))
+        return 0;
+    *rY = rs == rX ? rt : rs;
+    *order = rs == rX ? 0 : 1;
+    *branch = bop == 0x01 ? brt : bop;
+    return 1;
 }
 
 static int block_starts_at(const H64Jit *j, u32 pc)
@@ -2500,8 +2641,21 @@ H64JitBlock *h64_jit_compile(H64System *sys, u32 pc, u32 paddr)
     if (j->blockCount >= j->blockCap || j->memUsed + MAX_BLOCK_BYTES + 64 > j->coldBase ||
         j->coldUsed + MAX_COLD_BYTES + 64 > j->memSize)
     {
-        H64_INFO("[jit] code cache full (%u blocks, hot %u KB, cold %u KB): flushed", j->blockCount, j->memUsed >> 10,
-                 (j->coldUsed - j->coldBase) >> 10);
+        u32 hot = j->memUsed, cold = j->coldUsed - j->coldBase;
+        H64_INFO("[jit] code cache full (%u blocks, hot %u KB, cold %u KB): flushed", j->blockCount, hot >> 10, cold >> 10);
+        if (j->blockCount < j->blockCap && hot + cold)
+        {
+            u32 pm = (u32)((u64)hot * 1000 / (hot + cold));
+            j->hotPermille = pm < 250 ? 250 : pm > 600 ? 600 : pm;
+        }
+        if (!j->noSuper && j->lastFullCycles && sys->cpu.cycles - j->lastFullCycles < H64_JIT_THRASH_CYCLES)
+        {
+            j->noSuper = 1;
+            j->autoNoSuper = 1;
+            H64_INFO("[jit] the code cache filled twice in %.1f s: superblocks off",
+                     (double)(sys->cpu.cycles - j->lastFullCycles) / 93750000.0);
+        }
+        j->lastFullCycles = sys->cpu.cycles;
         h64_jit_reset(sys);
     }
 
@@ -2673,6 +2827,19 @@ H64JitBlock *h64_jit_compile(H64System *sys, u32 pc, u32 paddr)
     if (g.native) classify_idle(b, ops, n);
     if (g.native && sys->options.idleYieldPc && pc == sys->options.idleYieldPc) b->idle = 3;
     if (g.native && sys->options.countWaitPc && pc == sys->options.countWaitPc) b->idle = 4;
+    if (g.native && sys->options.libdragonWait && !b->idle && libdragon_wait_head(sys, pc, paddr)) b->idle = 4;
+    if (g.native && !b->idle && paddr + 16 <= H64_RDRAM_SIZE && (paddr & 0xFFF) <= 0xFF0)
+    {
+        u32 w[4], k, rY, order, branch;
+        for (k = 0; k < 4; k++) w[k] = h64_load_be32(sys->rdram + paddr + 4 * k);
+        if (h64_jit_count_wait(w, pc, &rY, &order, &branch))
+        {
+            b->idle = 5;
+            b->pollBase = rY;
+            b->pollSize = order;
+            b->pollOff = (s32)branch;
+        }
+    }
     b->fn = 0;
     if (j->dumpFile)
     {

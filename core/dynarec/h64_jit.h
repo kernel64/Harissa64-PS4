@@ -130,7 +130,15 @@ struct H64Jit
     u32 tlbLinkCount;
     int freeLink;
     u32 rtCpi;
+    u32 hotPermille;
+    u64 lastFullCycles;
+    int autoNoSuper;
 };
+
+#define H64_JIT_THRASH_CYCLES 937500000ull
+
+#define H64_JIT_IND_BITS 14
+#define H64_JIT_IND_SIZE (1u << H64_JIT_IND_BITS)
 
 int h64_jit_init(H64System *sys, void *execMem, u32 size, void (*flushIcache)(void *addr, u32 len));
 void h64_jit_free(H64System *sys);

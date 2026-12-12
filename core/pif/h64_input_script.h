@@ -7,6 +7,8 @@
 //
 // Syntax: comma-separated events BUTTON@first[-last] (VI frames), buttons
 // A B Z START L R DU DD DL DR CU CD CL CR; stick X=n@.. and Y=n@..
+// An event for another controller starts with its port: 2:A@10, 3:X=60@0-20
+// (those ports count as plugged in).
 #ifndef H64_INPUT_SCRIPT_H
 #define H64_INPUT_SCRIPT_H
 
@@ -18,6 +20,7 @@ struct H64InputEvent
 {
     u32 first, last;
     u16 buttons;
+    int port;
     int axis;
     int value;
 };
@@ -26,6 +29,7 @@ struct H64InputScript
 {
     H64InputEvent events[256];
     int count;
+    u32 ports;
 };
 
 int h64_input_script_parse(H64InputScript *s, const char *text);

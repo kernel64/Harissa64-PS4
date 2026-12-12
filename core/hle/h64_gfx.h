@@ -39,6 +39,7 @@ H64GfxOut *h64_gfx_out_create(void);
 void h64_gfx_out_free(H64GfxOut *out);
 int h64_gfx_parse_task(H64System *sys, H64Gfx *gfx, H64GfxOut *out, int *fullSync, int *mustSync);
 int h64_gfx_package(H64System *sys, H64Gfx *gfx, H64GfxOut *out);
+void h64_gfx_precopy(H64System *sys, H64GfxOut *out, const H64GfxOut *prev);
 void h64_gfx_set_no_flush(H64Gfx *gfx, int on);
 void h64_gfx_render(H64System *sys, H64Gfx *gfx, H64GfxOut *out);
 

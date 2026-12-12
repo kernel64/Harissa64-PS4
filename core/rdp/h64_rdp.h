@@ -42,6 +42,8 @@ void h64_rdp_hle_full_sync(H64System *sys);
 
 void h64_rdp_command(H64System *sys, const u64 *words, u32 count);
 void h64_rdp_async_free(H64System *sys);
+void h64_rdp_async_flush(H64System *sys);
+void h64_rdp_async_forget_timg(H64System *sys);
 
 struct H64RenderVertex;
 u32 h64_rdp_build_triangle(const H64RenderVertex *a, const H64RenderVertex *b, const H64RenderVertex *c, u32 flags,

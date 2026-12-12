@@ -24,7 +24,11 @@ struct Config
     char romDir[256];
     int hle;
     int softRenderer;
+    int shaderCache;
     int xenosDebug;
+    char renderTest[256];
+    int renderTestScale;
+    int renderTestWs;
     u32 pauseAt;
     H64InputScript input;
     u32 shots[64];
@@ -40,6 +44,10 @@ struct Config
     int statusFast;
     int fullExits;
     int superblocks;
+    int rspLazyPi;
+    int dpcMerge;
+    int rspLoopSkip;
+    int rspJit;
     int fastFpu;
     int smooth;
     int resScale;
@@ -62,6 +70,10 @@ struct Config
     int zoom;
     int offsetX, offsetY;
     int stretch;
+    int hud;
+    int wsPatch;
+    int pillar;
+    int wsAuto;
     int hdTextures;
     char cheats[256];
     char hdPack[48];
